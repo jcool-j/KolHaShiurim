@@ -22,8 +22,15 @@ class SettingsTab extends ConsumerWidget {
       final permissions = await db.select(db.userRabbiPermissions).get();
       final credentials = await db.select(db.userCredentials).get();
       final settings = await db.getAppSettings();
+      final waitingRoomRequests = await db
+          .select(db.waitingRoomRequests)
+          .get();
+      final waitingRoomSettings = await db
+          .select(db.waitingRoomSettings)
+          .get();
+      final transfers = await db.select(db.transfers).get();
       final backupData = {
-        'version': 2,
+        'version': 3,
         'timestamp': DateTime.now().toIso8601String(),
         'users': users.map((u) => u.toJson()).toList(),
         'devices': devices.map((d) => d.toJson()).toList(),
@@ -31,6 +38,13 @@ class SettingsTab extends ConsumerWidget {
         'userRabbiPermissions': permissions.map((p) => p.toJson()).toList(),
         'userCredentials': credentials.map((c) => c.toJson()).toList(),
         'appSettings': settings.toJson(),
+        'waitingRoomRequests': waitingRoomRequests
+            .map((r) => r.toJson())
+            .toList(),
+        'waitingRoomSettings': waitingRoomSettings
+            .map((w) => w.toJson())
+            .toList(),
+        'transfers': transfers.map((t) => t.toJson()).toList(),
       };
       final jsonString = const JsonEncoder.withIndent('  ').convert(backupData);
       final fileName =
@@ -79,6 +93,12 @@ class SettingsTab extends ConsumerWidget {
     }
   }
 
+  // drift's toJson writes DateTime as epoch milliseconds by default, but accept
+  // ISO strings too.
+  static DateTime _parseDate(Object? value) => value is int
+      ? DateTime.fromMillisecondsSinceEpoch(value)
+      : DateTime.parse(value as String);
+
   Future<void> _restoreSettings(BuildContext context, WidgetRef ref) async {
     final logService = ref.read(logServiceProvider);
     logService.logUserActivity('Admin initiated settings restore.');
@@ -126,6 +146,27 @@ class SettingsTab extends ConsumerWidget {
       final db = ref.read(databaseProvider);
       await db.transaction(() async {
         logService.logInfo("Starting database restore transaction.");
+        // Older backups (version 2) do not hold waiting-room requests or
+        // transfers. For those, keep the current rows and re-link them to the
+        // restored rabbis/users by matching name, so nothing points at a
+        // wrong rabbi or user afterwards.
+        final backupHasRequests = backupData['waitingRoomRequests'] is List;
+        final backupHasTransfers = backupData['transfers'] is List;
+        final currentRabbis = await db.select(db.rabbis).get();
+        final currentUsers = await db.select(db.users).get();
+        final requestsToRestore = backupHasRequests
+            ? (backupData['waitingRoomRequests'] as List)
+                  .cast<Map<String, dynamic>>()
+            : (await db.select(db.waitingRoomRequests).get())
+                  .map((r) => r.toJson())
+                  .toList();
+        final transfersToRestore = backupHasTransfers
+            ? (backupData['transfers'] as List).cast<Map<String, dynamic>>()
+            : (await db.select(db.transfers).get())
+                  .map((t) => t.toJson())
+                  .toList();
+        await db.delete(db.waitingRoomRequests).go();
+        await db.delete(db.transfers).go();
         await db.delete(db.userRabbiPermissions).go();
         await db.delete(db.devices).go();
         await db.delete(db.rabbis).go();
@@ -250,6 +291,98 @@ class SettingsTab extends ConsumerWidget {
           }
         }
         logService.logInfo("Restored permissions.");
+        final waitingRoomSettingsList =
+            backupData['waitingRoomSettings'] as List?;
+        if (waitingRoomSettingsList != null &&
+            waitingRoomSettingsList.isNotEmpty) {
+          final wrMap = waitingRoomSettingsList.first as Map<String, dynamic>;
+          await db
+              .into(db.waitingRoomSettings)
+              .insertOnConflictUpdate(
+                WaitingRoomSettingsCompanion(
+                  id: drift.Value(wrMap['id'] as int? ?? 1),
+                  enabled: drift.Value(wrMap['enabled'] as bool? ?? false),
+                  reviewerPasswordVerifier: drift.Value(
+                    wrMap['reviewerPasswordVerifier'] as String?,
+                  ),
+                ),
+              );
+          logService.logInfo("Restored waiting room settings.");
+        }
+        // Maps an old rabbi id to the restored one. For old-format backups the
+        // old id is a current id, so match the current rabbi by name and path.
+        int? mapRabbi(int oldId) {
+          if (backupHasRequests) return oldNewRabbiIdMap[oldId];
+          final old = currentRabbis.where((r) => r.id == oldId).firstOrNull;
+          if (old == null) return null;
+          final match = (backupData['rabbis'] as List)
+              .where(
+                (r) =>
+                    r['name'] == old.name && r['targetPath'] == old.targetPath,
+              )
+              .firstOrNull;
+          return match == null ? null : oldNewRabbiIdMap[match['id'] as int];
+        }
+
+        int? mapUser(int oldId) {
+          if (backupHasTransfers) return oldNewUserIdMap[oldId];
+          final old = currentUsers.where((u) => u.id == oldId).firstOrNull;
+          if (old == null) return null;
+          final match = (backupData['users'] as List)
+              .where((u) => u['name'] == old.name)
+              .firstOrNull;
+          return match == null ? null : oldNewUserIdMap[match['id'] as int];
+        }
+
+        var restoredRequests = 0;
+        for (final reqMap in requestsToRestore) {
+          final newRabbiId = mapRabbi(reqMap['rabbiId'] as int);
+          if (newRabbiId == null) continue;
+          await db
+              .into(db.waitingRoomRequests)
+              .insert(
+                WaitingRoomRequestsCompanion.insert(
+                  rabbiId: newRabbiId,
+                  relativeTarget: drift.Value(
+                    reqMap['relativeTarget'] as String?,
+                  ),
+                  fileName: reqMap['fileName'] as String,
+                  stagedName: reqMap['stagedName'] as String,
+                  senderNote: drift.Value(reqMap['senderNote'] as String?),
+                  status: drift.Value(
+                    WaitingRoomStatus.values.byName(reqMap['status'] as String),
+                  ),
+                  createdAt: _parseDate(reqMap['createdAt']),
+                  decidedAt: drift.Value(
+                    reqMap['decidedAt'] == null
+                        ? null
+                        : _parseDate(reqMap['decidedAt']),
+                  ),
+                  publishedPath: drift.Value(
+                    reqMap['publishedPath'] as String?,
+                  ),
+                ),
+              );
+          restoredRequests++;
+        }
+        logService.logInfo("Restored $restoredRequests waiting room requests.");
+        var restoredTransfers = 0;
+        for (final trMap in transfersToRestore) {
+          final newUserId = mapUser(trMap['userId'] as int);
+          if (newUserId == null) continue;
+          await db
+              .into(db.transfers)
+              .insert(
+                TransfersCompanion.insert(
+                  userId: newUserId,
+                  sourceFile: trMap['sourceFile'] as String,
+                  destinationFile: trMap['destinationFile'] as String,
+                  timestamp: _parseDate(trMap['timestamp']),
+                ),
+              );
+          restoredTransfers++;
+        }
+        logService.logInfo("Restored $restoredTransfers transfers.");
       });
       logService.logUserActivity(
         'Settings successfully restored from ${file.path}.',
