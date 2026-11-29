@@ -19,9 +19,10 @@ String gregorianDatePiece(JewishDate date) {
 String weekdayAndParshaPiece(JewishDate date) {
   final weekday = hebrewWeekdayName(date);
   final daysToShabbat = 7 - date.getDayOfWeek();
-  final shabbat = date.getGregorianCalendar().add(
-    Duration(days: daysToShabbat),
-  );
+  // Calendar-day arithmetic: DateTime.add(Duration) uses 24-hour blocks and
+  // lands on the previous day at 23:00 across the autumn DST change.
+  final g = date.getGregorianCalendar();
+  final shabbat = DateTime(g.year, g.month, g.day + daysToShabbat);
   final calendar = JewishCalendar.fromDateTime(shabbat)..inIsrael = true;
   final formatter = HebrewDateFormatter()..hebrewFormat = true;
   final parsha = formatter.formatParsha(calendar);
