@@ -147,6 +147,7 @@ void main() {
       await (database.update(database.users)..where((u) => u.id.equals(userId)))
           .write(const UsersCompanion(isDisabled: Value(true)));
       expect(await database.watchPermissionsForUser(userId).first, isEmpty);
+      expect(await database.currentUploadPermissions(userId), isEmpty);
       expect(await database.getPermissionsForUser(userId), hasLength(1));
     },
   );

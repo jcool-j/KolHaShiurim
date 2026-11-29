@@ -260,14 +260,20 @@ class AppDatabase extends _$AppDatabase {
     return (delete(rabbis)..where((r) => r.id.equals(id))).go();
   });
 
-  Stream<List<UserPermissionInfo>> watchPermissionsForUser(int userId) {
-    final query = select(userRabbiPermissions).join([
-      innerJoin(rabbis, rabbis.id.equalsExp(userRabbiPermissions.rabbiId)),
-      innerJoin(users, users.id.equalsExp(userRabbiPermissions.userId)),
-    ])..where(users.id.equals(userId) & users.isDisabled.equals(false));
+  JoinedSelectStatement _uploadPermissionsQuery(int userId) =>
+      select(userRabbiPermissions).join([
+        innerJoin(rabbis, rabbis.id.equalsExp(userRabbiPermissions.rabbiId)),
+        innerJoin(users, users.id.equalsExp(userRabbiPermissions.userId)),
+      ])..where(users.id.equals(userId) & users.isDisabled.equals(false));
 
-    return query.watch().map(
-      (rows) => rows.map((row) {
+  Stream<List<UserPermissionInfo>> watchPermissionsForUser(int userId) =>
+      _uploadPermissionsQuery(userId).watch().map(_readUploadPermissions);
+
+  Future<List<UserPermissionInfo>> currentUploadPermissions(int userId) async =>
+      _readUploadPermissions(await _uploadPermissionsQuery(userId).get());
+
+  List<UserPermissionInfo> _readUploadPermissions(List<TypedResult> rows) =>
+      rows.map((row) {
         final p = row.readTable(userRabbiPermissions);
         final rawPathData = p.specificPath;
         List<String?> paths = [];
@@ -289,9 +295,7 @@ class AppDatabase extends _$AppDatabase {
           specificPaths: paths,
           canManageFiles: p.canManageFiles,
         );
-      }).toList(),
-    );
-  }
+      }).toList();
 
   Future<void> setPermissionsForUser(
     int userId,

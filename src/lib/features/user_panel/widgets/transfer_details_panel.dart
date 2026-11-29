@@ -456,40 +456,37 @@ class _TransferDetailsPanelState extends ConsumerState<TransferDetailsPanel> {
           (selectedSpecificPath != null && selectedSpecificPath.isNotEmpty)
           ? p.join(baseDirectory, selectedSpecificPath)
           : baseDirectory;
-      final destinationPath = p.join(destinationDirectory, newFileName);
       final fileService = ref.read(fileServiceProvider);
       _logService.logInfo(
-        'Copying/converting file from ${sourceFile.path} to $destinationPath (Convert to MP3: ${_appSettings!.convertToMp3})',
+        'Copying/converting file from ${sourceFile.path} to $destinationDirectory (Convert to MP3: ${_appSettings!.convertToMp3})',
       );
       _logService.logInfo(
         'User target details: rabbi="${selectedPermission.rabbi.name}", base="$baseDirectory", specific="${selectedSpecificPath ?? ''}".',
       );
-      if (_appSettings!.convertToMp3) {
-        await fileService.convertAndCopyFile(
-          sourceFile: sourceFile,
-          destinationDirectory: destinationDirectory,
-          newFileName: newFileName,
-          bitrate: _appSettings!.mp3Bitrate,
-        );
-      } else {
-        await fileService.copyFile(
-          sourceFile: sourceFile,
-          destinationDirectory: destinationDirectory,
-          newFileName: newFileName,
-        );
-      }
+      final database = ref.read(databaseProvider);
+      final published = _appSettings!.convertToMp3
+          ? await fileService.convertAndCopyFile(
+              sourceFile: sourceFile,
+              destinationDirectory: destinationDirectory,
+              newFileName: newFileName,
+              bitrate: _appSettings!.mp3Bitrate,
+            )
+          : await fileService.copyFile(
+              sourceFile: sourceFile,
+              destinationDirectory: destinationDirectory,
+              newFileName: newFileName,
+            );
+      final destinationPath = published.path;
       await authState.maybeWhen(
         user: (user, device, mountPath, sourceSerial) async {
-          await ref
-              .read(databaseProvider)
-              .logTransfer(
-                TransfersCompanion.insert(
-                  userId: user.id,
-                  sourceFile: sourceFile.path,
-                  destinationFile: destinationPath,
-                  timestamp: DateTime.now(),
-                ),
-              );
+          await database.logTransfer(
+            TransfersCompanion.insert(
+              userId: user.id,
+              sourceFile: sourceFile.path,
+              destinationFile: destinationPath,
+              timestamp: DateTime.now(),
+            ),
+          );
           _logService.logUserActivity(
             'Transfer logged for user ${user.name}: Source ${sourceFile.path}, Destination: $destinationPath',
           );
@@ -500,10 +497,11 @@ class _TransferDetailsPanelState extends ConsumerState<TransferDetailsPanel> {
           );
         },
       );
-      _logService.logInfo('File transfer successful: $newFileName');
+      final publishedName = p.basename(destinationPath);
+      _logService.logInfo('File transfer successful: $publishedName');
       try {
         if (!mounted) return;
-        await _showPostCopyOptionsDialog(sourceFile, newFileName);
+        await _showPostCopyOptionsDialog(sourceFile, publishedName);
       } catch (e, st) {
         _logService.logError('Failed to show post-copy dialog.', e, st);
       }

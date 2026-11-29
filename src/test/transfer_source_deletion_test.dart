@@ -19,13 +19,11 @@ class _CopyService extends FileService {
   _CopyService() : super(TestLogService());
 
   @override
-  Future<void> copyFile({
+  Future<File> copyFile({
     required File sourceFile,
     required String destinationDirectory,
     required String newFileName,
-  }) async {
-    await sourceFile.copy('$destinationDirectory/$newFileName');
-  }
+  }) => sourceFile.copy('$destinationDirectory/$newFileName');
 }
 
 Future<void> _pumpUntil(WidgetTester tester, bool Function() ready) async {

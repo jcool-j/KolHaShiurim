@@ -2,14 +2,13 @@ import 'dart:io';
 import 'dart:math';
 
 import 'package:drift/drift.dart';
-import 'package:ffi/ffi.dart';
 import 'package:kol_hashiurim/core/database/database.dart';
 import 'package:kol_hashiurim/services/file_service.dart';
 import 'package:kol_hashiurim/services/password_verifier.dart';
 import 'package:kol_hashiurim/utils/file_name_sanitizer.dart';
+import 'package:kol_hashiurim/utils/move_file_without_replacing.dart';
 import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
-import 'package:win32/win32.dart' as win32;
 
 class WaitingRoomReviewerAccess {
   const WaitingRoomReviewerAccess._(this._verifier);
@@ -479,32 +478,8 @@ class WaitingRoomRepository {
       } finally {
         await handle.close();
       }
-      if (Platform.isWindows) {
-        final sourcePath = temp.path.toNativeUtf16();
-        final targetPath = destination.path.toNativeUtf16();
-        try {
-          if (win32.MoveFile(sourcePath, targetPath) == 0) {
-            final error = win32.GetLastError();
-            if (error == win32.ERROR_ALREADY_EXISTS ||
-                error == win32.ERROR_FILE_EXISTS) {
-              throw _DestinationOccupied(destination.path);
-            }
-            throw FileSystemException(
-              'Cannot publish recording',
-              destination.path,
-              OSError('MoveFile', error),
-            );
-          }
-        } finally {
-          calloc.free(sourcePath);
-          calloc.free(targetPath);
-        }
-      } else {
-        if (await FileSystemEntity.type(destination.path, followLinks: false) !=
-            FileSystemEntityType.notFound) {
-          throw _DestinationOccupied(destination.path);
-        }
-        await temp.rename(destination.path);
+      if (!await moveFileWithoutReplacing(temp, destination)) {
+        throw _DestinationOccupied(destination.path);
       }
     } finally {
       await _deleteIfPresent(temp);

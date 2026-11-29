@@ -10,6 +10,31 @@ import 'helpers/test_log_service.dart';
 
 void main() {
   test(
+    'a different device at the same mount does not match the source',
+    () async {
+      final source = ConnectedDeviceInfo(
+        mountPath: p.absolute('removable'),
+        serialNumber: 'ABCD-1234',
+      );
+      var devices = [source];
+      final service = DeviceService(
+        TestLogService(),
+        scanDevices: () async => devices,
+      );
+      addTearDown(service.dispose);
+
+      expect(await service.isDeviceMounted(source), isTrue);
+      devices = [
+        ConnectedDeviceInfo(
+          mountPath: source.mountPath,
+          serialNumber: 'FFFF-1111',
+        ),
+      ];
+      expect(await service.isDeviceMounted(source), isFalse);
+    },
+  );
+
+  test(
     'VolumeID lookup prefers the application directory, then PATH',
     () async {
       final root = await Directory.systemTemp.createTemp('volumeid_lookup_');

@@ -49,6 +49,15 @@ class DeviceService {
     return _scanFuture!;
   }
 
+  Future<bool> isDeviceMounted(ConnectedDeviceInfo expected) async {
+    final current = await getConnectedDevices();
+    return current.any(
+      (device) =>
+          device.serialNumber == expected.serialNumber &&
+          p.equals(device.mountPath, expected.mountPath),
+    );
+  }
+
   void startPolling() {
     if (_pollingTimer?.isActive ?? false) {
       return;

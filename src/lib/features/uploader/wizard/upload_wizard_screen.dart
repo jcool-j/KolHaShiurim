@@ -15,23 +15,31 @@ import 'package:kol_hashiurim/features/uploader/wizard/preview_player.dart';
 import 'package:kol_hashiurim/features/uploader/wizard/trim_service.dart';
 import 'package:kol_hashiurim/features/user_panel/providers/user_panel_providers.dart';
 import 'package:kol_hashiurim/models/app_user.dart';
+import 'package:kol_hashiurim/models/device_info.dart';
+import 'package:kol_hashiurim/services/device_service.dart';
 import 'package:kol_hashiurim/features/uploader/removable_source_picker.dart';
 import 'package:kol_hashiurim/utils/file_name_sanitizer.dart';
 
 /// What was uploaded last, so the upload can be undone for a short time.
 class _UploadRecord {
   _UploadRecord({
-    required this.destinationPath,
+    required this.published,
+    required this.publishedStat,
     required this.originals,
     required this.deleteSource,
+    required this.device,
+    required this.devices,
   });
 
-  final String destinationPath;
+  final File published;
+  final FileStat publishedStat;
 
   /// Files on the device that are removed once the undo window closes, when
   /// the recorder chose to delete the source.
-  final List<File> originals;
+  final List<({File file, FileStat stat})> originals;
   final bool deleteSource;
+  final ConnectedDeviceInfo device;
+  final DeviceService devices;
 }
 
 /// Upload wizard of the uploader program: choose a file on the device, name
@@ -117,24 +125,36 @@ class _UploadWizardScreenState extends ConsumerState<UploadWizardScreen> {
         orElse: () => false,
       );
 
-  String get _extension =>
-      _selectedFile == null ? '' : p.extension(_selectedFile!.path);
+  String get _extension => _selectedFile == null
+      ? ''
+      : ref.read(appSettingsProvider).valueOrNull?.convertToMp3 == true
+      ? '.mp3'
+      : p.extension(_selectedFile!.path);
 
-  String get _finalFileName {
-    final base = _nameController.text.trim();
-    final fallback = '\u05e9\u05d9\u05e2\u05d5\u05e8$_extension';
+  String get _finalFileName => _fileName(_nameController.text, _extension);
+
+  String _fileName(String name, String extension) {
+    final base = name.trim();
+    final fallback = 'שיעור$extension';
     if (base.isEmpty) return fallback;
-    return sanitizeFileName('$base$_extension', fallback: fallback);
+    return sanitizeFileName('$base$extension', fallback: fallback);
   }
+
+  List<String> _paths(UserPermissionInfo permission) =>
+      permission.specificPaths.isEmpty
+      ? const ['']
+      : permission.specificPaths.map((path) => path ?? '').toSet().toList();
 
   String? get _destinationDirectory {
     final permission = _permission;
     if (permission == null) return null;
-    final base = permission.rabbi.targetPath;
     final specific = _specificPath;
-    return (specific != null && specific.isNotEmpty)
-        ? p.join(base, specific)
-        : base;
+    if (specific == null || !_paths(permission).contains(specific)) return null;
+    final base = p.normalize(permission.rabbi.targetPath);
+    final destination = p.normalize(p.join(base, specific));
+    return p.equals(base, destination) || p.isWithin(base, destination)
+        ? destination
+        : null;
   }
 
   /// A permission with several subfolders forces a choice; without one the
@@ -144,20 +164,6 @@ class _UploadWizardScreenState extends ConsumerState<UploadWizardScreen> {
     return permission != null &&
         permission.specificPaths.length > 1 &&
         _specificPath == null;
-  }
-
-  Future<List<String>> _existingNames(String directory) async {
-    try {
-      final dir = Directory(directory);
-      if (!await dir.exists()) return <String>[];
-      return await dir
-          .list()
-          .where((e) => e is File)
-          .map((e) => p.basename(e.path))
-          .toList();
-    } catch (_) {
-      return <String>[];
-    }
   }
 
   void _insert(String piece) {
@@ -193,7 +199,9 @@ class _UploadWizardScreenState extends ConsumerState<UploadWizardScreen> {
         names = <String>[];
       }
     }
-    _insert('${nextLessonNumber(names)}-');
+    if (mounted && dir == _destinationDirectory) {
+      _insert('${nextLessonNumber(names)}-');
+    }
   }
 
   Future<void> _pickDate() async {
@@ -217,14 +225,19 @@ class _UploadWizardScreenState extends ConsumerState<UploadWizardScreen> {
   }
 
   void _ensureTarget(List<UserPermissionInfo> permissions) {
-    if (_permission == null && permissions.length == 1) {
-      _permission = permissions.first;
-    }
+    final id = _permission?.rabbi.id;
+    _permission = permissions.length == 1
+        ? permissions.single
+        : permissions
+              .where((permission) => permission.rabbi.id == id)
+              .firstOrNull;
+    if (_permission?.rabbi.id != id) _specificPath = null;
     final permission = _permission;
-    if (permission != null &&
-        _specificPath == null &&
-        permission.specificPaths.length == 1) {
-      _specificPath = permission.specificPaths.first;
+    final paths = permission == null ? const <String>[] : _paths(permission);
+    if (paths.length == 1) {
+      _specificPath = paths.single;
+    } else if (!paths.contains(_specificPath)) {
+      _specificPath = null;
     }
   }
 
@@ -234,10 +247,21 @@ class _UploadWizardScreenState extends ConsumerState<UploadWizardScreen> {
     required bool deleteSource,
     bool logoutAfter = false,
   }) async {
+    if (_busy) return;
     final source = _selectedFile;
     final destinationDirectory = _destinationDirectory;
-    final authState = ref.read(authStateProvider);
-    if (source == null || destinationDirectory == null) {
+    final permission = _permission;
+    final relativePath = _specificPath;
+    final session = ref.read(authStateProvider).mapOrNull(user: (user) => user);
+    final mount = session?.mountPath;
+    final serial = session?.sourceSerial ?? session?.device?.serialNumber;
+    if (source == null ||
+        destinationDirectory == null ||
+        permission == null ||
+        relativePath == null ||
+        session == null ||
+        mount == null ||
+        serial == null) {
       setState(() => _message = 'יש לבחור קובץ ויעד להעלאה');
       return;
     }
@@ -245,62 +269,108 @@ class _UploadWizardScreenState extends ConsumerState<UploadWizardScreen> {
       setState(() => _message = 'יש לבחור תיקיית משנה ליעד בשלב שם וחיתוך');
       return;
     }
+    final name = _nameController.text;
+    final start = _cutStart;
+    final end = _cutEnd;
+    final duration = _duration;
+    final trim = _hasTrim;
+    final device = ConnectedDeviceInfo(mountPath: mount, serialNumber: serial);
+    final devices = ref.read(deviceServiceProvider);
+    final database = ref.read(databaseProvider);
+    final logger = ref.read(logServiceProvider);
+    final fileService = ref.read(fileServiceProvider);
+    Future<void> checkDestination() async {
+      final permissions = await database.currentUploadPermissions(
+        session.user.id,
+      );
+      final current = permissions
+          .where((item) => item.rabbi.id == permission.rabbi.id)
+          .firstOrNull;
+      if (current == null ||
+          !p.equals(current.rabbi.targetPath, permission.rabbi.targetPath) ||
+          !_paths(current).contains(relativePath)) {
+        if (mounted) ref.invalidate(allowedRabbisProvider);
+        throw StateError('הרשאת היעד השתנתה. בחר יעד מחדש.');
+      }
+    }
+
     setState(() {
       _busy = true;
       _message = null;
     });
-    final fileService = ref.read(fileServiceProvider);
-    final originals = <File>[source];
     try {
+      if (!await devices.isDeviceMounted(device)) {
+        throw StateError('ההתקן שממנו נבחר הקובץ אינו מחובר.');
+      }
+      await checkDestination();
+      final settings = await database.getAppSettings();
+      final originals = [(file: source, stat: await source.stat())];
       var toUpload = source;
-      if (_hasTrim) {
+      if (trim) {
         toUpload = await createTrimmedCopy(
           original: source,
-          cutStart: _cutStart,
-          cutEnd: _cutEnd,
-          total: _duration,
+          cutStart: start,
+          cutEnd: end,
+          total: duration,
         );
-        originals.add(toUpload);
+        if (!await devices.isDeviceMounted(device)) {
+          throw StateError('ההתקן נותק לפני ההעלאה.');
+        }
+        await checkDestination();
+        originals.add((file: toUpload, stat: await toUpload.stat()));
       }
-      // Never overwrite an existing lesson: auto-number on a name clash.
-      final fileName = availableFileName(
-        await _existingNames(destinationDirectory),
-        _finalFileName,
+      if (!mounted) return;
+      final fileName = _fileName(
+        name,
+        settings.convertToMp3 ? '.mp3' : p.extension(toUpload.path),
       );
-      await fileService.copyFile(
-        sourceFile: toUpload,
-        destinationDirectory: destinationDirectory,
-        newFileName: fileName,
-      );
-      final destinationPath = p.join(destinationDirectory, fileName);
-      await authState.maybeMap(
-        user: (session) async {
-          await ref.read(databaseProvider).logTransfer(
-                TransfersCompanion.insert(
-                  userId: session.user.id,
-                  sourceFile: source.path,
-                  destinationFile: destinationPath,
-                  timestamp: DateTime.now(),
-                ),
-              );
-        },
-        orElse: () async {},
-      );
+      final published = settings.convertToMp3
+          ? await fileService.convertAndCopyFile(
+              sourceFile: toUpload,
+              destinationDirectory: destinationDirectory,
+              newFileName: fileName,
+              bitrate: settings.mp3Bitrate,
+            )
+          : await fileService.copyFile(
+              sourceFile: toUpload,
+              destinationDirectory: destinationDirectory,
+              newFileName: fileName,
+            );
+      final publishedStat = await published.stat();
+      try {
+        await database.logTransfer(
+          TransfersCompanion.insert(
+            userId: session.user.id,
+            sourceFile: source.path,
+            destinationFile: published.path,
+            timestamp: DateTime.now(),
+          ),
+        );
+      } catch (error, stackTrace) {
+        await logger.logError(
+          'Upload saved but transfer history could not be updated',
+          error,
+          stackTrace,
+        );
+      }
       if (!mounted) return;
       _logoutAfterBubble = logoutAfter;
       _startUndoWindow(
         _UploadRecord(
-          destinationPath: destinationPath,
+          published: published,
+          publishedStat: publishedStat,
           originals: originals,
           deleteSource: deleteSource,
+          device: device,
+          devices: devices,
         ),
       );
       setState(() {
         _busy = false;
         _step = 3;
       });
-    } catch (e) {
-      ref.read(logServiceProvider).logError('Wizard upload failed', e, null);
+    } catch (e, stackTrace) {
+      logger.logError('Wizard upload failed', e, stackTrace);
       if (!mounted) return;
       setState(() {
         _busy = false;
@@ -337,13 +407,27 @@ class _UploadWizardScreenState extends ConsumerState<UploadWizardScreen> {
     final filesToDelete = record.deleteSource
         ? record.originals
         : record.originals.skip(1).toList();
-    for (final file in filesToDelete) {
+    for (final source in filesToDelete) {
       try {
-        if (await file.exists()) await file.delete();
+        if (!await _matchesSnapshot(record.published, record.publishedStat)) {
+          return;
+        }
+        if (!await record.devices.isDeviceMounted(record.device)) return;
+        if (await _matchesSnapshot(source.file, source.stat)) {
+          await source.file.delete();
+        }
       } catch (_) {
         // The device may already be unplugged.
       }
     }
+  }
+
+  static Future<bool> _matchesSnapshot(File file, FileStat snapshot) async {
+    final current = await file.stat();
+    return current.type == FileSystemEntityType.file &&
+        current.size == snapshot.size &&
+        current.modified == snapshot.modified &&
+        current.changed == snapshot.changed;
   }
 
   Future<void> _closeBubble() async {
@@ -362,21 +446,46 @@ class _UploadWizardScreenState extends ConsumerState<UploadWizardScreen> {
   /// choice kept, so a wrong date can be fixed.
   Future<void> _undoUpload() async {
     final record = _record;
-    if (record == null) return;
+    if (record == null || _busy) return;
+    _record = null;
+    final logger = ref.read(logServiceProvider);
     _undoTimer?.cancel();
     _logoutAfterBubble = false;
-    _record = null;
+    setState(() => _busy = true);
     try {
-      final uploaded = File(record.destinationPath);
-      if (await uploaded.exists()) await uploaded.delete();
-      final trimmed = record.originals.length > 1 ? record.originals[1] : null;
-      if (trimmed != null && await trimmed.exists()) await trimmed.delete();
-    } catch (e) {
-      ref.read(logServiceProvider).logError('Undo upload failed', e, null);
+      if (!await _matchesSnapshot(record.published, record.publishedStat)) {
+        throw StateError('הקובץ שהועלה השתנה או הוסר.');
+      }
+      await record.published.delete();
+    } catch (e, stackTrace) {
+      logger.logError('Undo upload failed', e, stackTrace);
+      if (mounted) {
+        setState(() {
+          _busy = false;
+          _message = 'לא ניתן לבטל את ההעלאה. קובץ המקור נשמר.';
+        });
+      }
+      return;
+    }
+    if (record.originals.length > 1) {
+      final trimmed = record.originals.last;
+      try {
+        if (await record.devices.isDeviceMounted(record.device) &&
+            await _matchesSnapshot(trimmed.file, trimmed.stat)) {
+          await trimmed.file.delete();
+        }
+      } catch (error, stackTrace) {
+        logger.logError(
+          'Could not remove the trimmed copy after undo',
+          error,
+          stackTrace,
+        );
+      }
     }
     if (!mounted) return;
     setState(() {
       _step = 1;
+      _busy = false;
       _message = 'ההעלאה בוטלה. אפשר לערוך ולהעלות שוב.';
     });
   }
@@ -400,6 +509,7 @@ class _UploadWizardScreenState extends ConsumerState<UploadWizardScreen> {
   @override
   Widget build(BuildContext context) {
     final authState = ref.watch(authStateProvider);
+    ref.watch(appSettingsProvider);
     final permissionsAsync = ref.watch(allowedRabbisProvider);
     final permissions = permissionsAsync.valueOrNull ?? const [];
     _ensureTarget(permissions);
@@ -416,7 +526,9 @@ class _UploadWizardScreenState extends ConsumerState<UploadWizardScreen> {
           IconButton(
             icon: const Icon(Icons.logout),
             tooltip: 'התנתקות',
-            onPressed: () => ref.read(authStateProvider.notifier).logout(),
+            onPressed: _busy
+                ? null
+                : () => ref.read(authStateProvider.notifier).logout(),
           ),
         ],
         bottom: PreferredSize(
@@ -551,7 +663,7 @@ class _UploadWizardScreenState extends ConsumerState<UploadWizardScreen> {
   // Step 2: file name and trimming.
   Widget _buildEditStep(List<UserPermissionInfo> permissions) {
     final permission = _permission;
-    final paths = permission?.specificPaths ?? const <String?>[];
+    final paths = permission == null ? const <String>[] : _paths(permission);
     return ListView(
       children: [
         if (permissions.length > 1 || paths.length > 1) ...[
@@ -584,8 +696,8 @@ class _UploadWizardScreenState extends ConsumerState<UploadWizardScreen> {
                   items: paths
                       .map(
                         (e) => DropdownMenuItem<String>(
-                          value: e ?? '',
-                          child: Text(e == null || e.isEmpty ? '(ראשי)' : e),
+                          value: e,
+                          child: Text(e.isEmpty ? '(ראשי)' : e),
                         ),
                       )
                       .toList(),
@@ -659,6 +771,10 @@ class _UploadWizardScreenState extends ConsumerState<UploadWizardScreen> {
           onBack: () => setState(() => _step = 0),
           nextLabel: 'הבא',
           onNext: () {
+            if (_destinationDirectory == null) {
+              setState(() => _message = 'יש לבחור יעד מורשה להעלאה.');
+              return;
+            }
             if (_trimError() != null) {
               setState(() => _message = _trimError());
               return;
@@ -784,15 +900,23 @@ class _UploadWizardScreenState extends ConsumerState<UploadWizardScreen> {
         children: [
           const Icon(Icons.check_circle, color: Colors.green, size: 64),
           const SizedBox(height: 12),
-          Text('השיעור הועלה', style: Theme.of(context).textTheme.headlineSmall),
+          Text(
+            'השיעור הועלה',
+            style: Theme.of(context).textTheme.headlineSmall,
+          ),
+          if (_record case final record?)
+            Text(p.basename(record.published.path)),
+          if (_message case final message?) Text(message),
           const SizedBox(height: 24),
           FilledButton(
-            onPressed: _startOver,
+            onPressed: _busy ? null : _startOver,
             child: const Text('העלה שיעור נוסף'),
           ),
           const SizedBox(height: 12),
           OutlinedButton(
-            onPressed: () => ref.read(authStateProvider.notifier).logout(),
+            onPressed: _busy
+                ? null
+                : () => ref.read(authStateProvider.notifier).logout(),
             child: const Text('סיום והתנתקות'),
           ),
         ],
@@ -821,7 +945,7 @@ class _UploadWizardScreenState extends ConsumerState<UploadWizardScreen> {
               ),
               const SizedBox(width: 8),
               TextButton(
-                onPressed: _undoUpload,
+                onPressed: _busy ? null : _undoUpload,
                 child: const Text('בטל וערוך'),
               ),
               IconButton(
@@ -830,7 +954,7 @@ class _UploadWizardScreenState extends ConsumerState<UploadWizardScreen> {
                   color: Theme.of(context).colorScheme.onInverseSurface,
                 ),
                 tooltip: 'סגור הודעה',
-                onPressed: _closeBubble,
+                onPressed: _busy ? null : _closeBubble,
               ),
             ],
           ),

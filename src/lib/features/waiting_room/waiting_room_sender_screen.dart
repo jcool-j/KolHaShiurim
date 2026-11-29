@@ -38,6 +38,8 @@ class _WaitingRoomSenderScreenState
   Rabbi? _rabbi;
   List<String> _folder = const [];
   List<String> _subfolders = const [];
+  int _folderLoad = 0;
+  bool _loadingSubfolders = false;
   bool _busy = false;
   String? _message;
   final _name = TextEditingController();
@@ -99,6 +101,11 @@ class _WaitingRoomSenderScreenState
 
   Future<void> _loadSubfolders() async {
     final dir = _destinationDirectory;
+    final load = ++_folderLoad;
+    setState(() {
+      _subfolders = const [];
+      _loadingSubfolders = dir != null;
+    });
     var names = <String>[];
     if (dir != null) {
       try {
@@ -112,7 +119,12 @@ class _WaitingRoomSenderScreenState
         names = <String>[];
       }
     }
-    if (mounted) setState(() => _subfolders = names);
+    if (mounted && load == _folderLoad && dir == _destinationDirectory) {
+      setState(() {
+        _subfolders = names;
+        _loadingSubfolders = false;
+      });
+    }
   }
 
   void _insert(String piece) {
@@ -148,7 +160,9 @@ class _WaitingRoomSenderScreenState
         names = <String>[];
       }
     }
-    _insert('${nextLessonNumber(names)}-');
+    if (mounted && dir == _destinationDirectory) {
+      _insert('${nextLessonNumber(names)}-');
+    }
   }
 
   Future<void> _pickDate() async {
@@ -182,36 +196,54 @@ class _WaitingRoomSenderScreenState
   }
 
   Future<void> _send() async {
+    if (_busy) return;
+    final device = _device;
     final source = _selectedFile;
     final rabbi = _rabbi;
-    if (source == null || rabbi == null) {
+    if (device == null || source == null || rabbi == null) {
       setState(() => _message = 'יש לבחור קובץ ורב');
       return;
     }
+    final deviceService = ref.read(deviceServiceProvider);
+    final repository = ref.read(waitingRoomRepositoryProvider);
+    final logService = ref.read(logServiceProvider);
+    final relativeTarget = _relativeTarget;
+    final fileName = _finalFileName;
+    final note = _note.text;
+    final cutStart = _cutStart;
+    final cutEnd = _cutEnd;
+    final total = _duration;
+    final hasTrim = _hasTrim;
     setState(() {
       _busy = true;
       _message = null;
     });
     try {
+      if (!await deviceService.isDeviceMounted(device)) {
+        if (mounted) _resetDisconnectedDevice();
+        return;
+      }
       var toSend = source;
-      if (_hasTrim) {
+      if (hasTrim) {
         toSend = await createTrimmedCopy(
           original: source,
-          cutStart: _cutStart,
-          cutEnd: _cutEnd,
-          total: _duration,
+          cutStart: cutStart,
+          cutEnd: cutEnd,
+          total: total,
         );
+        if (!await deviceService.isDeviceMounted(device)) {
+          if (mounted) _resetDisconnectedDevice();
+          return;
+        }
       }
       try {
-        await ref
-            .read(waitingRoomRepositoryProvider)
-            .createWaitingRoomRequest(
-              source: toSend,
-              rabbiId: rabbi.id,
-              relativeTarget: _relativeTarget,
-              fileName: _finalFileName,
-              senderNote: _note.text,
-            );
+        await repository.createWaitingRoomRequest(
+          source: toSend,
+          rabbiId: rabbi.id,
+          relativeTarget: relativeTarget,
+          fileName: fileName,
+          senderNote: note,
+        );
       } finally {
         // The trimmed copy is a working file next to the source - remove
         // it once the request is staged (or after a failure) so it does
@@ -230,7 +262,7 @@ class _WaitingRoomSenderScreenState
         _step = 3;
       });
     } catch (e) {
-      ref.read(logServiceProvider).logError('Waiting room send failed', e, null);
+      logService.logError('Waiting room send failed', e, null);
       if (!mounted) return;
       setState(() {
         _busy = false;
@@ -239,8 +271,36 @@ class _WaitingRoomSenderScreenState
     }
   }
 
+  bool _isSelectedDevice(ConnectedDeviceInfo device) {
+    final selected = _device;
+    return selected != null &&
+        device.serialNumber == selected.serialNumber &&
+        p.equals(device.mountPath, selected.mountPath);
+  }
+
+  void _resetDisconnectedDevice() {
+    setState(() {
+      _step = 0;
+      _device = null;
+      _selectedFile = null;
+      _duration = null;
+      _busy = false;
+      _message = 'ההתקן נותק או הוחלף. יש לבחור מחדש את ההתקן והקובץ.';
+    });
+  }
+
   void _startOver() {
-    for (final c in [_name, _note, _startH, _startM, _startS, _endH, _endM, _endS]) {
+    _folderLoad++;
+    for (final c in [
+      _name,
+      _note,
+      _startH,
+      _startM,
+      _startS,
+      _endH,
+      _endM,
+      _endS,
+    ]) {
       c.clear();
     }
     setState(() {
@@ -249,12 +309,23 @@ class _WaitingRoomSenderScreenState
       _duration = null;
       _folder = const [];
       _subfolders = const [];
+      _loadingSubfolders = false;
       _message = null;
     });
   }
 
   @override
   Widget build(BuildContext context) {
+    ref.listen(connectedDevicesProvider, (_, next) {
+      final devices = next.asData?.value;
+      if (_device != null &&
+          !_busy &&
+          _step < 3 &&
+          devices != null &&
+          !devices.any(_isSelectedDevice)) {
+        _resetDisconnectedDevice();
+      }
+    });
     const titles = ['בחירת קובץ', 'שם וחיתוך', 'יעד והערה', 'נשלח'];
     return Scaffold(
       appBar: AppBar(
@@ -298,9 +369,7 @@ class _WaitingRoomSenderScreenState
     final allowDocuments =
         ref.watch(appSettingsProvider).valueOrNull?.allowDocuments ?? false;
     final devices = ref.watch(connectedDevicesProvider).valueOrNull ?? const [];
-    final current = devices
-        .where((d) => d.mountPath == _device?.mountPath)
-        .firstOrNull;
+    final current = devices.where(_isSelectedDevice).firstOrNull;
     final file = _selectedFile;
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -313,22 +382,30 @@ class _WaitingRoomSenderScreenState
         else
           Align(
             alignment: AlignmentDirectional.centerStart,
-            child: DropdownButton<ConnectedDeviceInfo>(
-              hint: const Text('בחר התקן'),
-              value: current,
-              items: devices
-                  .map(
-                    (d) => DropdownMenuItem(
-                      value: d,
-                      child: Text('${d.mountPath} (${d.serialNumber})'),
-                    ),
-                  )
-                  .toList(),
-              onChanged: (d) => setState(() {
-                _device = d;
-                _selectedFile = null;
-                _duration = null;
-              }),
+            child: SizedBox(
+              width: 360,
+              child: DropdownButton<ConnectedDeviceInfo>(
+                isExpanded: true,
+                hint: const Text('בחר התקן'),
+                value: current,
+                items: devices
+                    .map(
+                      (d) => DropdownMenuItem(
+                        value: d,
+                        child: Text(
+                          '${d.mountPath} (${d.serialNumber})',
+                          overflow: TextOverflow.ellipsis,
+                        ),
+                      ),
+                    )
+                    .toList(),
+                onChanged: (d) => setState(() {
+                  _device = d;
+                  _selectedFile = null;
+                  _duration = null;
+                  _message = null;
+                }),
+              ),
             ),
           ),
         const SizedBox(height: 8),
@@ -342,7 +419,10 @@ class _WaitingRoomSenderScreenState
                       flex: 3,
                       child: Card(
                         child: DeviceFileBrowser(
-                          key: ValueKey(current.mountPath),
+                          key: ValueKey((
+                            current.mountPath,
+                            current.serialNumber,
+                          )),
                           rootPath: current.mountPath,
                           startPath: current.mountPath,
                           includeDocuments: allowDocuments,
@@ -385,9 +465,12 @@ class _WaitingRoomSenderScreenState
                 ),
         ),
         const SizedBox(height: 12),
+        if (_message != null) Text(_message!),
         _navRow(
           nextLabel: 'בחר',
-          onNext: file == null ? null : () => setState(() => _step = 1),
+          onNext: current == null || file == null
+              ? null
+              : () => setState(() => _step = 1),
         ),
       ],
     );
@@ -464,6 +547,7 @@ class _WaitingRoomSenderScreenState
               _message = null;
               _step = 2;
             });
+            unawaited(_loadSubfolders());
           },
         ),
       ],
@@ -545,7 +629,8 @@ class _WaitingRoomSenderScreenState
               ),
             ],
           ),
-          if (_subfolders.isEmpty)
+          if (_loadingSubfolders) const LinearProgressIndicator(),
+          if (!_loadingSubfolders && _subfolders.isEmpty)
             const Padding(
               padding: EdgeInsets.all(8),
               child: Text('אין תתי תיקיות. השיעור יישלח לתיקייה הזו.'),

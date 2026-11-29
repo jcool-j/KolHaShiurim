@@ -1,3 +1,6 @@
+import 'dart:async';
+import 'dart:io';
+
 import 'package:drift/native.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -6,12 +9,54 @@ import 'package:kol_hashiurim/core/app_mode.dart';
 import 'package:kol_hashiurim/core/database/database.dart';
 import 'package:kol_hashiurim/core/providers/providers.dart';
 import 'package:kol_hashiurim/core/router/router.dart';
+import 'package:kol_hashiurim/features/uploader/wizard/device_file_browser.dart';
 import 'package:kol_hashiurim/features/waiting_room/waiting_room_providers.dart';
 import 'package:kol_hashiurim/features/waiting_room/waiting_room_repository.dart';
+import 'package:kol_hashiurim/features/waiting_room/waiting_room_sender_screen.dart';
+import 'package:kol_hashiurim/models/device_info.dart';
 
 import 'helpers/test_log_service.dart';
 
 void main() {
+  testWidgets('sender clears the selection when a drive letter is reused', (
+    tester,
+  ) async {
+    final root = await tester.runAsync(
+      () => Directory.systemTemp.createTemp('waiting-room-device-'),
+    );
+    addTearDown(() => root!.delete(recursive: true));
+    final devices = StreamController<List<ConnectedDeviceInfo>>();
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [
+          connectedDevicesProvider.overrideWith((_) => devices.stream),
+        ],
+        child: const MaterialApp(home: WaitingRoomSenderScreen()),
+      ),
+    );
+    devices.add([
+      ConnectedDeviceInfo(mountPath: root!.path, serialNumber: 'FIRST'),
+    ]);
+    await tester.pumpAndSettle();
+    await tester.tap(find.byType(DropdownButton<ConnectedDeviceInfo>));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('${root.path} (FIRST)').last);
+    await tester.runAsync(() => root.list().drain<void>());
+    await tester.pumpAndSettle();
+    expect(find.byType(DeviceFileBrowser), findsOneWidget);
+
+    devices.add([
+      ConnectedDeviceInfo(mountPath: root.path, serialNumber: 'SECOND'),
+    ]);
+    await tester.pumpAndSettle();
+    expect(find.byType(DeviceFileBrowser), findsNothing);
+    expect(find.text('בחר התקן'), findsOneWidget);
+    expect(find.textContaining('ההתקן נותק או הוחלף'), findsOneWidget);
+
+    await tester.pumpWidget(const SizedBox.shrink());
+    unawaited(devices.close());
+  });
+
   testWidgets(
     'the kiosk exposes the sender and gates the separate review screen',
     (tester) async {
