@@ -36,4 +36,30 @@ void main() {
     final result = sanitizeFileName('  01/Intro\u0000.  ');
     expect(result, '01Intro');
   });
+
+  test('sanitizeFileName returns fallback for Windows reserved names', () {
+    expect(sanitizeFileName('CON.mp3', fallback: 'fallback'), 'fallback');
+    expect(sanitizeFileName('nul', fallback: 'fallback'), 'fallback');
+    expect(sanitizeFileName('PRN.mp3', fallback: 'fallback'), 'fallback');
+    expect(sanitizeFileName('Com1.mp3', fallback: 'fallback'), 'fallback');
+    expect(sanitizeFileName('lpt9.mp3', fallback: 'fallback'), 'fallback');
+  });
+
+  test('sanitizeFileName keeps names that only start with a reserved word', () {
+    expect(sanitizeFileName('concert.mp3'), 'concert.mp3');
+    expect(sanitizeFileName('comfort.mp3'), 'comfort.mp3');
+    expect(sanitizeFileName('nullify.mp3'), 'nullify.mp3');
+  });
+
+  test('sanitizeFileName truncates names over 200 chars and keeps extension',
+      () {
+    final result = sanitizeFileName('${'a' * 250}.mp3');
+    expect(result.length, 200);
+    expect(result.endsWith('.mp3'), isTrue);
+  });
+
+  test('sanitizeFileName truncates long names without an extension', () {
+    final result = sanitizeFileName('b' * 300);
+    expect(result.length, 200);
+  });
 }
