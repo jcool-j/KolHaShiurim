@@ -298,6 +298,10 @@ class _UploadWizardScreenState extends ConsumerState<UploadWizardScreen> {
       _busy = true;
       _message = null;
     });
+    // The trimmed copy lives on the user's device. Until the undo window
+    // takes it over, any failure or early exit must remove it (#25).
+    File? trimmedCopy;
+    var trimmedCopyHandedOff = false;
     try {
       if (!await devices.isDeviceMounted(device)) {
         throw StateError('ההתקן שממנו נבחר הקובץ אינו מחובר.');
@@ -313,6 +317,7 @@ class _UploadWizardScreenState extends ConsumerState<UploadWizardScreen> {
           cutEnd: end,
           total: duration,
         );
+        trimmedCopy = toUpload;
         if (!await devices.isDeviceMounted(device)) {
           throw StateError('ההתקן נותק לפני ההעלאה.');
         }
@@ -355,6 +360,7 @@ class _UploadWizardScreenState extends ConsumerState<UploadWizardScreen> {
       }
       if (!mounted) return;
       _logoutAfterBubble = logoutAfter;
+      trimmedCopyHandedOff = true;
       _startUndoWindow(
         _UploadRecord(
           published: published,
@@ -376,6 +382,15 @@ class _UploadWizardScreenState extends ConsumerState<UploadWizardScreen> {
         _busy = false;
         _message = 'שגיאה בהעלאה: $e';
       });
+    } finally {
+      final leftover = trimmedCopy;
+      if (leftover != null && !trimmedCopyHandedOff) {
+        try {
+          if (await leftover.exists()) await leftover.delete();
+        } catch (_) {
+          // The device may already be unplugged.
+        }
+      }
     }
   }
 
