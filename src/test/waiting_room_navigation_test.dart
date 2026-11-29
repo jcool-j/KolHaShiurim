@@ -25,10 +25,20 @@ void main() {
       () => Directory.systemTemp.createTemp('waiting-room-device-'),
     );
     addTearDown(() => root!.delete(recursive: true));
+    // Override the database-backed streams so the widget test never
+    // opens a real on-disk database behind the screen (CI red).
+    const settings = AppSetting(
+      id: 1,
+      convertToMp3: false,
+      mp3Bitrate: 128,
+      allowDocuments: false,
+    );
     final devices = StreamController<List<ConnectedDeviceInfo>>();
     await tester.pumpWidget(
       ProviderScope(
         overrides: [
+          appSettingsProvider.overrideWith((_) => Stream.value(settings)),
+          allRabbisProvider.overrideWith((_) => Stream.value(const <Rabbi>[])),
           connectedDevicesProvider.overrideWith((_) => devices.stream),
         ],
         child: const MaterialApp(home: WaitingRoomSenderScreen()),
