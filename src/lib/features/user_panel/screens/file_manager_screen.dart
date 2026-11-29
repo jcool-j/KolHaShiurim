@@ -176,8 +176,33 @@ class _FileManagerScreenState extends ConsumerState<FileManagerScreen> {
       _showMessage('השם אינו יכול לכלול לוכסנים');
       return;
     }
+    // Windows rejects these characters and trailing dots/spaces in file names.
+    if (RegExp(r'[<>:|?*\x00-\x1f"]').hasMatch(safeName) ||
+        safeName.endsWith('.') ||
+        safeName.endsWith(' ')) {
+      _showMessage('השם מכיל תווים לא חוקיים או מסתיים בנקודה/רווח');
+      return;
+    }
+    // A file must keep its original extension, otherwise it disappears from
+    // extension-filtered lists or lies about its real format.
+    if (entity is File) {
+      final oldExt = p.extension(oldName).toLowerCase();
+      if (oldExt.isNotEmpty && p.extension(safeName).toLowerCase() != oldExt) {
+        _showMessage('יש לשמור על סיומת הקובץ המקורית ($oldExt)');
+        return;
+      }
+    }
     final newPath = p.join(p.dirname(entity.path), safeName);
     if (!_isWithinRoot(newPath)) return;
+    // On Windows Dart's rename silently replaces an existing file, which
+    // would delete the other lesson. Block unless this is the same entity
+    // renamed in letter case only (the file system is case-insensitive).
+    final isCaseOnlyChange = safeName.toLowerCase() == oldName.toLowerCase();
+    if (!isCaseOnlyChange &&
+        FileSystemEntity.typeSync(newPath) != FileSystemEntityType.notFound) {
+      _showMessage('כבר קיים קובץ או תיקייה בשם זה');
+      return;
+    }
     try {
       await entity.rename(newPath);
       logService.logUserActivity(
