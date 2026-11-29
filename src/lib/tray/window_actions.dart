@@ -74,13 +74,25 @@ class WindowActions {
     await windowManager.setTitleBarStyle(TitleBarStyle.hidden);
   }
 
-  /// Uploader program: kiosk window on the scan screen.
+  /// Uploader program: a normal maximized window with a title bar, so the
+  /// recorder can always minimize or close it. Not full screen, not always on
+  /// top.
+  static Future<void> _switchToUploaderMode() async {
+    if (await windowManager.isFullScreen()) {
+      await windowManager.setFullScreen(false);
+    }
+    await windowManager.setAlwaysOnTop(false);
+    await windowManager.setResizable(true);
+    await windowManager.setTitleBarStyle(TitleBarStyle.normal);
+    await windowManager.maximize();
+  }
+
+  /// Uploader program: window on the scan screen.
   static Future<void> showScanScreen() async {
-    await _switchToKioskMode();
+    await _switchToUploaderMode();
     router.go('/scan');
     await windowManager.show();
     await windowManager.focus();
-    _forceShowOnTop();
   }
 
   /// Uploader program: close the window and end the process, so the kiosk
