@@ -8,8 +8,10 @@ import 'package:path/path.dart' as p;
 import 'package:kol_hashiurim/core/database/database.dart';
 import 'package:kol_hashiurim/core/providers/providers.dart';
 import 'package:kol_hashiurim/models/app_user.dart';
+import 'package:kol_hashiurim/models/device_info.dart';
 import 'package:kol_hashiurim/features/user_panel/providers/user_panel_providers.dart';
 import 'package:kol_hashiurim/features/user_panel/utils/permission_selection.dart';
+import 'package:kol_hashiurim/services/device_service.dart';
 import 'package:kol_hashiurim/services/log_service.dart';
 import 'package:kol_hashiurim/utils/lesson_file_name.dart';
 import 'package:kol_hashiurim/utils/wav_utils.dart';
@@ -447,6 +449,42 @@ class _TransferDetailsPanelState extends ConsumerState<TransferDetailsPanel> {
       _logService.logError('Error reading source file size.', e, st);
     }
     try {
+      // Same guards as the upload wizard: the device may have been unplugged
+      // or the permission changed since the form was filled.
+      final session = authState.mapOrNull(user: (user) => user);
+      final mount = session?.mountPath;
+      final serial = session?.sourceSerial ?? session?.device?.serialNumber;
+      if (session != null && mount != null && serial != null) {
+        final device = ConnectedDeviceInfo(
+          mountPath: mount,
+          serialNumber: serial,
+        );
+        if (!await ref.read(deviceServiceProvider).isDeviceMounted(device)) {
+          throw StateError('ההתקן שממנו נבחר הקובץ אינו מחובר.');
+        }
+      }
+      if (session != null) {
+        final currentPermissions = await ref
+            .read(databaseProvider)
+            .currentUploadPermissions(session.user.id);
+        final current = currentPermissions
+            .where((item) => item.rabbi.id == selectedPermission.rabbi.id)
+            .firstOrNull;
+        final allowedPaths = current == null
+            ? const <String>[]
+            : (current.specificPaths.isEmpty
+                  ? const ['']
+                  : current.specificPaths.map((path) => path ?? '').toSet());
+        if (current == null ||
+            !p.equals(
+              current.rabbi.targetPath,
+              selectedPermission.rabbi.targetPath,
+            ) ||
+            !allowedPaths.contains(selectedSpecificPath ?? '')) {
+          if (mounted) ref.invalidate(allowedRabbisProvider);
+          throw StateError('הרשאת היעד השתנתה. בחר יעד מחדש.');
+        }
+      }
       final newFileName = await _determineFinalFileName(
         permission: selectedPermission,
         specificPath: selectedSpecificPath,
@@ -477,26 +515,37 @@ class _TransferDetailsPanelState extends ConsumerState<TransferDetailsPanel> {
               newFileName: newFileName,
             );
       final destinationPath = published.path;
-      await authState.maybeWhen(
-        user: (user, device, mountPath, sourceSerial) async {
-          await database.logTransfer(
-            TransfersCompanion.insert(
-              userId: user.id,
-              sourceFile: sourceFile.path,
-              destinationFile: destinationPath,
-              timestamp: DateTime.now(),
-            ),
-          );
-          _logService.logUserActivity(
-            'Transfer logged for user ${user.name}: Source ${sourceFile.path}, Destination: $destinationPath',
-          );
-        },
-        orElse: () {
-          _logService.logInfo(
-            'Transfer completed but no user active to log to DB. Source: ${sourceFile.path}, Destination: $destinationPath',
-          );
-        },
-      );
+      // The lesson is already published at this point. A failure to write the
+      // transfer history must not look like a failed copy (no error snackbar,
+      // no skipped delete-source dialog, no duplicate on retry).
+      try {
+        await authState.maybeWhen(
+          user: (user, device, mountPath, sourceSerial) async {
+            await database.logTransfer(
+              TransfersCompanion.insert(
+                userId: user.id,
+                sourceFile: sourceFile.path,
+                destinationFile: destinationPath,
+                timestamp: DateTime.now(),
+              ),
+            );
+            _logService.logUserActivity(
+              'Transfer logged for user ${user.name}: Source ${sourceFile.path}, Destination: $destinationPath',
+            );
+          },
+          orElse: () {
+            _logService.logInfo(
+              'Transfer completed but no user active to log to DB. Source: ${sourceFile.path}, Destination: $destinationPath',
+            );
+          },
+        );
+      } catch (error, stackTrace) {
+        _logService.logError(
+          'Transfer saved but transfer history could not be updated',
+          error,
+          stackTrace,
+        );
+      }
       final publishedName = p.basename(destinationPath);
       _logService.logInfo('File transfer successful: $publishedName');
       try {
