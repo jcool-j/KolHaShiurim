@@ -521,6 +521,29 @@ class _UploadWizardScreenState extends ConsumerState<UploadWizardScreen> {
 
   // ----------------------------------------------------------------- build
 
+  Future<void> _confirmFinishAndClose() async {
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('סיום וסגירה'),
+        content: const Text('להתנתק ולסגור את חלון ההעלאה?'),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(ctx).pop(false),
+            child: const Text('ביטול'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.of(ctx).pop(true),
+            child: const Text('סיום וסגירה'),
+          ),
+        ],
+      ),
+    );
+    if (ok == true && mounted) {
+      ref.read(authStateProvider.notifier).logout();
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     final authState = ref.watch(authStateProvider);
@@ -540,10 +563,8 @@ class _UploadWizardScreenState extends ConsumerState<UploadWizardScreen> {
         actions: [
           IconButton(
             icon: const Icon(Icons.logout),
-            tooltip: 'התנתקות',
-            onPressed: _busy
-                ? null
-                : () => ref.read(authStateProvider.notifier).logout(),
+            tooltip: 'סיום וסגירה',
+            onPressed: _busy ? null : _confirmFinishAndClose,
           ),
         ],
         bottom: PreferredSize(
@@ -929,10 +950,8 @@ class _UploadWizardScreenState extends ConsumerState<UploadWizardScreen> {
           ),
           const SizedBox(height: 12),
           OutlinedButton(
-            onPressed: _busy
-                ? null
-                : () => ref.read(authStateProvider.notifier).logout(),
-            child: const Text('סיום והתנתקות'),
+            onPressed: _busy ? null : _confirmFinishAndClose,
+            child: const Text('סיום וסגירה'),
           ),
         ],
       ),
