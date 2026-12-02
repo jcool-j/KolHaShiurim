@@ -1,6 +1,7 @@
 #include <flutter/dart_project.h>
 #include <flutter/flutter_view_controller.h>
 #include <windows.h>
+#include <wchar.h>
 
 #include <string>
 #include <vector>
@@ -8,16 +9,75 @@
 #include "flutter_window.h"
 #include "utils.h"
 
+namespace {
+
+// Finds the top-level Flutter window of an already-running instance of this
+// executable. The window title is set from Dart ("קול השיעורים") after
+// startup, so matching the compile-time title never finds the window; match
+// the owning process's executable name instead (#43).
+struct ExistingWindowSearch {
+  DWORD currentPid;
+  const wchar_t* exeName;
+  HWND result;
+};
+
+BOOL CALLBACK FindExistingWindowProc(HWND hwnd, LPARAM lParam) {
+  ExistingWindowSearch* search =
+      reinterpret_cast<ExistingWindowSearch*>(lParam);
+  wchar_t className[256];
+  if (GetClassNameW(hwnd, className, 256) == 0 ||
+      wcscmp(className, L"FLUTTER_RUNNER_WIN32_WINDOW") != 0) {
+    return TRUE;
+  }
+  DWORD pid = 0;
+  GetWindowThreadProcessId(hwnd, &pid);
+  if (pid == 0 || pid == search->currentPid) {
+    return TRUE;
+  }
+  HANDLE process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid);
+  if (process == NULL) {
+    return TRUE;
+  }
+  wchar_t imagePath[MAX_PATH];
+  DWORD imagePathSize = MAX_PATH;
+  bool matches = false;
+  if (QueryFullProcessImageNameW(process, 0, imagePath, &imagePathSize)) {
+    const wchar_t* baseName = wcsrchr(imagePath, L'\\');
+    baseName = baseName != NULL ? baseName + 1 : imagePath;
+    matches = _wcsicmp(baseName, search->exeName) == 0;
+  }
+  CloseHandle(process);
+  if (matches) {
+    search->result = hwnd;
+    return FALSE;
+  }
+  return TRUE;
+}
+
+// Brings the window of the already-running instance of this executable to the
+// foreground. Does nothing when no such window exists.
+void FocusExistingInstance(const wchar_t* exeName) {
+  ExistingWindowSearch search{GetCurrentProcessId(), exeName, NULL};
+  EnumWindows(FindExistingWindowProc, reinterpret_cast<LPARAM>(&search));
+  if (search.result == NULL) {
+    return;
+  }
+  if (IsIconic(search.result)) {
+    ShowWindow(search.result, SW_RESTORE);
+  } else {
+    ShowWindow(search.result, SW_SHOW);
+  }
+  SetForegroundWindow(search.result);
+}
+
+}  // namespace
+
 int APIENTRY wWinMain(_In_ HINSTANCE instance, _In_opt_ HINSTANCE prev,
                       _In_ wchar_t *command_line, _In_ int show_command) {
   // Prevent multiple instances of the app from running.
   HANDLE hMutex = CreateMutex(NULL, TRUE, L"KolHaShiurim.uploader.single.instance.mutex");
   if (hMutex != NULL && GetLastError() == ERROR_ALREADY_EXISTS) {
-    HWND hWnd = FindWindow(L"FLUTTER_RUNNER_WIN32_WINDOW", L"kol_hashiurim_uploader");
-    if (hWnd != NULL) {
-        ShowWindow(hWnd, SW_RESTORE);
-        SetForegroundWindow(hWnd);
-    }
+    FocusExistingInstance(L"kol_hashiurim_uploader.exe");
     return EXIT_FAILURE;
   }
 
