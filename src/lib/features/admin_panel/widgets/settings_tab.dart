@@ -1,5 +1,6 @@
 import 'dart:convert';
 import 'dart:io';
+
 import 'package:drift/drift.dart' as drift;
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
@@ -22,12 +23,8 @@ class SettingsTab extends ConsumerWidget {
       final permissions = await db.select(db.userRabbiPermissions).get();
       final credentials = await db.select(db.userCredentials).get();
       final settings = await db.getAppSettings();
-      final waitingRoomRequests = await db
-          .select(db.waitingRoomRequests)
-          .get();
-      final waitingRoomSettings = await db
-          .select(db.waitingRoomSettings)
-          .get();
+      final waitingRoomRequests = await db.select(db.waitingRoomRequests).get();
+      final waitingRoomSettings = await db.select(db.waitingRoomSettings).get();
       final transfers = await db.select(db.transfers).get();
       final backupData = {
         'version': 3,
@@ -512,74 +509,71 @@ class SettingsTab extends ConsumerWidget {
                         ),
                       ),
                       const SizedBox(height: 16),
-                      AnimatedOpacity(
-                        duration: const Duration(milliseconds: 300),
-                        opacity: settings.convertToMp3 ? 1.0 : 0.4,
-                        child: IgnorePointer(
-                          ignoring: !settings.convertToMp3,
-                          child: DropdownButtonFormField<int>(
-                            initialValue: settings.mp3Bitrate,
-                            decoration: const InputDecoration(
-                              labelText: 'איכות (Bitrate)',
-                              border: OutlineInputBorder(),
-                            ),
-                            items: const [
-                              DropdownMenuItem(
-                                value: 32,
-                                child: Text('נמוכה מאוד (32kbps)'),
-                              ),
-                              DropdownMenuItem(
-                                value: 64,
-                                child: Text('נמוכה (64kbps)'),
-                              ),
-                              DropdownMenuItem(
-                                value: 128,
-                                child: Text('בינונית (128kbps)'),
-                              ),
-                              DropdownMenuItem(
-                                value: 192,
-                                child: Text('גבוהה (192kbps)'),
-                              ),
-                              DropdownMenuItem(
-                                value: 256,
-                                child: Text('גבוהה מאוד (256kbps)'),
-                              ),
-                              DropdownMenuItem(
-                                value: 320,
-                                child: Text('מעולה (320kbps)'),
-                              ),
-                            ],
-                            onChanged: (value) async {
-                              if (value != null) {
-                                try {
-                                  await ref
-                                      .read(databaseProvider)
-                                      .updateAppSettings(
-                                        AppSettingsCompanion(
-                                          mp3Bitrate: drift.Value(value),
-                                        ),
-                                      );
-                                  logService.logUserActivity(
-                                    'Admin changed MP3 bitrate setting to: ${value}kbps.',
-                                  );
-                                } catch (e, st) {
-                                  logService.logError(
-                                    'Failed to update MP3 bitrate setting',
-                                    e,
-                                    st,
-                                  );
-                                  if (context.mounted) {
-                                    ScaffoldMessenger.of(context).showSnackBar(
-                                      SnackBar(
-                                        content: Text('שגיאה בעדכון הגדרה: $e'),
-                                      ),
-                                    );
-                                  }
-                                }
-                              }
-                            },
-                          ),
+                      // The bitrate is a stored preference used whenever MP3
+                      // conversion runs, so it stays editable even while
+                      // conversion is off (#42).
+                      DropdownButtonFormField<int>(
+                        initialValue: settings.mp3Bitrate,
+                        decoration: const InputDecoration(
+                          labelText: 'איכות (Bitrate)',
+                          helperText: 'חל רק כשמופעלת המרה ל-MP3',
+                          border: OutlineInputBorder(),
                         ),
+                        items: const [
+                          DropdownMenuItem(
+                            value: 32,
+                            child: Text('נמוכה מאוד (32kbps)'),
+                          ),
+                          DropdownMenuItem(
+                            value: 64,
+                            child: Text('נמוכה (64kbps)'),
+                          ),
+                          DropdownMenuItem(
+                            value: 128,
+                            child: Text('בינונית (128kbps)'),
+                          ),
+                          DropdownMenuItem(
+                            value: 192,
+                            child: Text('גבוהה (192kbps)'),
+                          ),
+                          DropdownMenuItem(
+                            value: 256,
+                            child: Text('גבוהה מאוד (256kbps)'),
+                          ),
+                          DropdownMenuItem(
+                            value: 320,
+                            child: Text('מעולה (320kbps)'),
+                          ),
+                        ],
+                        onChanged: (value) async {
+                          if (value != null) {
+                            try {
+                              await ref
+                                  .read(databaseProvider)
+                                  .updateAppSettings(
+                                    AppSettingsCompanion(
+                                      mp3Bitrate: drift.Value(value),
+                                    ),
+                                  );
+                              logService.logUserActivity(
+                                'Admin changed MP3 bitrate setting to: ${value}kbps.',
+                              );
+                            } catch (e, st) {
+                              logService.logError(
+                                'Failed to update MP3 bitrate setting',
+                                e,
+                                st,
+                              );
+                              if (context.mounted) {
+                                ScaffoldMessenger.of(context).showSnackBar(
+                                  SnackBar(
+                                    content: Text('שגיאה בעדכון הגדרה: $e'),
+                                  ),
+                                );
+                              }
+                            }
+                          }
+                        },
                       ),
                     ],
                   ),
@@ -649,8 +643,7 @@ Future<void> _showAdminPasswordDialog(
 }) async {
   await showDialog<void>(
     context: context,
-    builder: (context) =>
-        _AdminPasswordDialog(hasPassword: hasPassword),
+    builder: (context) => _AdminPasswordDialog(hasPassword: hasPassword),
   );
 }
 
@@ -695,8 +688,7 @@ class _AdminPasswordDialogState extends State<_AdminPasswordDialog> {
     final logService = ref.read(logServiceProvider);
     try {
       if (widget.hasPassword) {
-        final verifier =
-            (await db.getAppSettings()).adminPasswordVerifier;
+        final verifier = (await db.getAppSettings()).adminPasswordVerifier;
         final matches = await matchesPasswordVerifier(
           _currentController.text,
           verifier,
@@ -711,17 +703,13 @@ class _AdminPasswordDialogState extends State<_AdminPasswordDialog> {
       }
       if (newPassword.isEmpty) {
         await db.updateAppSettings(
-          const AppSettingsCompanion(
-            adminPasswordVerifier: drift.Value(null),
-          ),
+          const AppSettingsCompanion(adminPasswordVerifier: drift.Value(null)),
         );
         logService.logUserActivity('Admin removed the admin password.');
       } else {
         final verifier = await createPasswordVerifier(newPassword);
         await db.updateAppSettings(
-          AppSettingsCompanion(
-            adminPasswordVerifier: drift.Value(verifier),
-          ),
+          AppSettingsCompanion(adminPasswordVerifier: drift.Value(verifier)),
         );
         logService.logUserActivity('Admin changed the admin password.');
       }
@@ -750,8 +738,7 @@ class _AdminPasswordDialogState extends State<_AdminPasswordDialog> {
                   controller: _currentController,
                   obscureText: true,
                   autofocus: true,
-                  decoration:
-                      const InputDecoration(labelText: 'סיסמה נוכחית'),
+                  decoration: const InputDecoration(labelText: 'סיסמה נוכחית'),
                 ),
                 const SizedBox(height: 12),
               ],
@@ -770,17 +757,16 @@ class _AdminPasswordDialogState extends State<_AdminPasswordDialog> {
               TextField(
                 controller: _confirmController,
                 obscureText: true,
-                decoration:
-                    const InputDecoration(labelText: 'אישור סיסמה חדשה'),
+                decoration: const InputDecoration(
+                  labelText: 'אישור סיסמה חדשה',
+                ),
                 onSubmitted: (_) => _save(ref),
               ),
               if (_error != null) ...[
                 const SizedBox(height: 12),
                 Text(
                   _error!,
-                  style: TextStyle(
-                    color: Theme.of(context).colorScheme.error,
-                  ),
+                  style: TextStyle(color: Theme.of(context).colorScheme.error),
                 ),
               ],
             ],
