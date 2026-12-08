@@ -168,6 +168,7 @@ class AuthStateNotifier extends StateNotifier<AppUserState> {
         username: username,
         password: password,
         scanDevices: _deviceService.getConnectedDevices,
+        scanFailed: () => _deviceService.lastScanFailed,
       );
       if (!mounted || !state.isLoggedOut) {
         return PasswordSignInStatus.invalidCredentials;

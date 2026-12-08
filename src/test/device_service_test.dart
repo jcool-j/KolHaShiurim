@@ -106,4 +106,16 @@ void main() {
 
     service.dispose();
   });
+
+  test('a hung scan times out and is reported as failed', () async {
+    final service = DeviceService(
+      TestLogService(),
+      scanDevices: () => Completer<List<ConnectedDeviceInfo>>().future,
+      scanTimeout: const Duration(milliseconds: 50),
+    );
+    addTearDown(service.dispose);
+
+    expect(await service.getConnectedDevices(), isEmpty);
+    expect(service.lastScanFailed, isTrue);
+  });
 }

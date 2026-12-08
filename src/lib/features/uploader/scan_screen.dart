@@ -47,9 +47,13 @@ class _ScanScreenState extends ConsumerState<ScanScreen> {
             'שם המשתמש או הסיסמה שגויים.',
           PasswordSignInStatus.registeredDeviceRequired =>
             'חבר את ההתקן המורשה המשויך לחשבון ונסה שוב.',
+          PasswordSignInStatus.deviceScanFailed =>
+            'סריקת ההתקנים נכשלה או נתקעה. נסה שוב, ואם זה חוזר, נתק וחבר את ההתקן.',
         };
       } else if (!await auth.openUploadScreenForConnectedDevice()) {
-        error = 'לא נמצא התקן מורשה לכניסה באופן זה.';
+        error = ref.read(deviceServiceProvider).lastScanFailed
+            ? 'סריקת ההתקנים נכשלה או נתקעה. נסה שוב, ואם זה חוזר, נתק וחבר את ההתקן.'
+            : 'לא נמצא התקן מורשה לכניסה באופן זה.';
       }
     } catch (_) {
       error = 'הכניסה נכשלה. נסה שוב.';

@@ -36,8 +36,14 @@ class DeviceService {
   final DeviceScanner _scanDevices;
   static const _pollingInterval = Duration(seconds: 4);
 
-  DeviceService(this._logService, {DeviceScanner? scanDevices})
-    : _scanDevices = scanDevices ?? _scanDevicesViaIsolate {
+  final Duration _scanTimeout;
+
+  DeviceService(
+    this._logService, {
+    DeviceScanner? scanDevices,
+    Duration scanTimeout = const Duration(seconds: 10),
+  }) : _scanDevices = scanDevices ?? _scanDevicesViaIsolate,
+       _scanTimeout = scanTimeout {
     _logService.logInfo('DeviceService initialized (Isolate Mode).');
   }
 
@@ -47,6 +53,19 @@ class DeviceService {
   Future<List<ConnectedDeviceInfo>> getConnectedDevices() async {
     _scanFuture ??= _performScan();
     return _scanFuture!;
+  }
+
+  /// True when the latest scan failed or timed out, so an empty list does not
+  /// mean that no device is connected.
+  bool get lastScanFailed => _lastScanFailed;
+
+  /// The connected device with this serial, wherever it is mounted now.
+  Future<ConnectedDeviceInfo?> findBySerial(String serial) async {
+    final current = await getConnectedDevices();
+    for (final device in current) {
+      if (device.serialNumber == serial) return device;
+    }
+    return null;
   }
 
   Future<bool> isDeviceMounted(ConnectedDeviceInfo expected) async {
@@ -101,11 +120,11 @@ class DeviceService {
 
   Future<List<ConnectedDeviceInfo>> _performScan() async {
     try {
-      final result = await _scanDevices();
+      final result = await _scanDevices().timeout(_scanTimeout);
       _lastScanFailed = false;
       return result;
     } catch (e, st) {
-      _logService.logError('Fatal error in isolate scan', e, st);
+      _logService.logError('Device scan failed or timed out', e, st);
       _lastScanFailed = true;
       return [];
     } finally {
