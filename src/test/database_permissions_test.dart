@@ -151,4 +151,21 @@ void main() {
       expect(await database.getPermissionsForUser(userId), hasLength(1));
     },
   );
+
+  test('deleting a user also removes the serial number sign-in (#50)', () async {
+    final userId = await database.insertUser(
+      UsersCompanion.insert(name: 'Recorder'),
+    );
+    await database.insertDevice(
+      DevicesCompanion.insert(
+        userId: userId,
+        serialNumber: 'GONE-0001',
+        sourcePath: 'recordings',
+      ),
+    );
+    expect(await database.findDeviceOnlySignIn('GONE-0001'), isNotNull);
+    await database.deleteUser(userId);
+    expect(await database.findDeviceOnlySignIn('GONE-0001'), isNull);
+    expect(await database.select(database.devices).get(), isEmpty);
+  });
 }
