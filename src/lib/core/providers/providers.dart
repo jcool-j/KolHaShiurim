@@ -140,6 +140,9 @@ class AuthStateNotifier extends StateNotifier<AppUserState> {
   /// devices right now and opens the upload screen for an authorized one, so
   /// returning does not depend on re-plugging the device.
   Future<bool> openUploadScreenForConnectedDevice() async {
+    // Only the uploader program has an upload screen. The manager has no
+    // unplug logout and must not enter kiosk mode.
+    if (_ref.read(appModeProvider) != AppMode.uploader) return false;
     if (state.isUser) return true;
     if (!state.isLoggedOut || _signingIn) return false;
     _signingIn = true;
@@ -222,8 +225,8 @@ class AuthStateNotifier extends StateNotifier<AppUserState> {
       WindowActions.exitUploader();
       return;
     }
+    // The manager program does not watch devices, so nothing restarts here.
     WindowActions.hide(resizeToAdmin: false);
-    _deviceService.startPolling();
   }
 }
 

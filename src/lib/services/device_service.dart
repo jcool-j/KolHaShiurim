@@ -152,18 +152,24 @@ class DeviceService {
   }
 
   Future<String> changeVolumeSerialNumber(String mount, String serial) async {
+    // Resume polling afterwards only when it was running before.
+    final wasPolling = _pollingTimer?.isActive ?? false;
+    void resumePolling() {
+      if (wasPolling) startPolling();
+    }
+
     stopPolling();
     _logService.logUserActivity('Changing serial for $mount to $serial.');
 
     if (!Platform.isWindows) {
-      startPolling();
+      resumePolling();
       throw UnsupportedError(
         'Volume serial changes are only supported on Windows.',
       );
     }
     final s = serial.replaceAll('-', '');
     if (!RegExp(r'^[0-9A-Fa-f]{8}$').hasMatch(s)) {
-      startPolling();
+      resumePolling();
       throw const FormatException('Use 8 hex digits, e.g. 1234ABCD.');
     }
     final formatted = '${s.substring(0, 4)}-${s.substring(4)}';
@@ -202,7 +208,7 @@ class DeviceService {
       _logService.logError('Error running volumeid.exe', e, st);
       rethrow;
     } finally {
-      startPolling();
+      resumePolling();
     }
   }
 

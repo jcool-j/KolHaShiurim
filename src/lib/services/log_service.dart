@@ -40,6 +40,25 @@ class LogService {
     }
   }
 
+  static const int _maxLogBytes = 2 * 1024 * 1024;
+  int _writesSinceCheck = 0;
+
+  /// Keeps the log from growing forever: past 2 MB the file moves to
+  /// app_log.old.txt (replacing the previous one) and a new file starts.
+  Future<void> _rotateIfNeeded() async {
+    _writesSinceCheck++;
+    if (_writesSinceCheck < 50 && _writesSinceCheck != 1) return;
+    _writesSinceCheck = 1;
+    try {
+      if (await _logFile.length() < _maxLogBytes) return;
+      final old = File(p.join(_logFile.parent.path, 'app_log.old.txt'));
+      if (await old.exists()) await old.delete();
+      await _logFile.rename(old.path);
+    } catch (_) {
+      // Rotation is best effort.
+    }
+  }
+
   // פונקציה פנימית לכתיבת הודעה לקובץ הלוג
   Future<void> _writeLogUnlocked(LogLevel level, String message) async {
     try {
@@ -48,6 +67,7 @@ class LogService {
         await _logFile.create(recursive: true);
       }
 
+      await _rotateIfNeeded();
       final timestamp = DateTime.now()
           .toIso8601String(); // חותמת זמן בתקן ISO 8601
       final levelTag = level.name.toUpperCase(); // שם רמת הלוג באותיות גדולות
