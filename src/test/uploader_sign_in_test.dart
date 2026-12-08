@@ -212,4 +212,30 @@ void main() {
       expect(account?.user.signInMethod, SignInMethod.passwordAndDevice);
     },
   );
+
+  test('switching to device-only frees the username', () async {
+    await setSignIn(SignInMethod.passwordOnly);
+    await database.saveUserSignInSettings(
+      userId: userId,
+      method: SignInMethod.deviceOnly,
+      disabled: false,
+      username: 'recorder',
+    );
+    expect(await database.findPasswordAccount('recorder'), isNull);
+    expect(await database.getUserCredentials(userId), isNull);
+  });
+
+  test('duplicate serial rows do not throw', () async {
+    for (var i = 0; i < 2; i++) {
+      await database.insertDevice(
+        DevicesCompanion.insert(
+          serialNumber: i == 0 ? 'ABCD-1234' : 'abcd1234',
+          userId: userId,
+          sourcePath: 'E:\\',
+        ),
+      );
+    }
+    final device = await database.getDeviceBySerial('ABCD-1234');
+    expect(device, isNotNull);
+  });
 }

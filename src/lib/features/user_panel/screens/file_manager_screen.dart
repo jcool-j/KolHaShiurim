@@ -5,6 +5,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:kol_hashiurim/core/database/database.dart';
 import 'package:kol_hashiurim/core/providers/providers.dart';
 import 'package:path/path.dart' as p;
+import 'package:kol_hashiurim/utils/safe_subfolder.dart';
 
 /// One folder the user is allowed to manage (#14).
 class ManageableRoot {
@@ -12,9 +13,10 @@ class ManageableRoot {
   final String relativePath; // '' means the rabbi's base folder
   const ManageableRoot({required this.rabbi, required this.relativePath});
 
+  /// Never leaves the rabbi's folder, even when the stored subfolder is bad.
   String get absolutePath => relativePath.isEmpty
       ? rabbi.targetPath
-      : p.join(rabbi.targetPath, relativePath);
+      : (joinInside(rabbi.targetPath, relativePath) ?? rabbi.targetPath);
 
   String get label =>
       relativePath.isEmpty ? rabbi.name : '${rabbi.name} / $relativePath';
@@ -134,15 +136,14 @@ class _FileManagerScreenState extends ConsumerState<FileManagerScreen> {
 
   void _goUp() {
     if (_subPath.isEmpty) return;
-    setState(() => _subPath = p.dirname(_subPath) == '.' ? '' : p.dirname(_subPath));
+    setState(
+      () => _subPath = p.dirname(_subPath) == '.' ? '' : p.dirname(_subPath),
+    );
     _refresh();
   }
 
   Future<void> _createFolder() async {
-    final name = await _promptText(
-      title: 'תיקייה חדשה',
-      label: 'שם התיקייה',
-    );
+    final name = await _promptText(title: 'תיקייה חדשה', label: 'שם התיקייה');
     if (name == null || name.trim().isEmpty || _root == null) return;
     final logService = ref.read(logServiceProvider);
     final safeName = name.trim();
@@ -205,9 +206,7 @@ class _FileManagerScreenState extends ConsumerState<FileManagerScreen> {
     }
     try {
       await entity.rename(newPath);
-      logService.logUserActivity(
-        'User renamed ${entity.path} to $newPath',
-      );
+      logService.logUserActivity('User renamed ${entity.path} to $newPath');
       _refresh();
     } catch (e, st) {
       logService.logError('Failed to rename ${entity.path}', e, st);
@@ -393,9 +392,7 @@ class _FileManagerScreenState extends ConsumerState<FileManagerScreen> {
                                     : Icons.insert_drive_file_outlined,
                               ),
                               title: Text(name),
-                              onTap: isDir
-                                  ? () => _openFolder(entity)
-                                  : null,
+                              onTap: isDir ? () => _openFolder(entity) : null,
                               trailing: Row(
                                 mainAxisSize: MainAxisSize.min,
                                 children: [

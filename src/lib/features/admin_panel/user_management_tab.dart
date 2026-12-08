@@ -9,6 +9,7 @@ import 'package:kol_hashiurim/core/providers/providers.dart';
 import 'package:kol_hashiurim/features/admin_panel/device_management_tab.dart';
 import 'package:kol_hashiurim/features/admin_panel/widgets/user_sign_in_dialog.dart';
 import 'package:kol_hashiurim/services/log_service.dart';
+import 'package:path/path.dart' as p;
 
 /// Which sign-in method a user list tab shows. Users with two-step sign-in
 /// (password and device together) appear in both lists.
@@ -140,13 +141,8 @@ class UserManagementTab extends ConsumerWidget {
                                 st,
                               );
                               if (context.mounted) {
-                                String errorMessage = 'שגיאה במחיקת משתמש.';
-                                if (e.toString().contains(
-                                  'FOREIGN KEY constraint failed',
-                                )) {
-                                  errorMessage =
-                                      'לא ניתן למחוק משתמש המשוייך להתקן. יש למחוק את ההתקן תחילה.';
-                                }
+                                const errorMessage =
+                                    'שגיאה במחיקת משתמש. פרטים נוספים ביומן.';
                                 ScaffoldMessenger.of(context).showSnackBar(
                                   SnackBar(
                                     content: Text(errorMessage),
@@ -545,7 +541,9 @@ class _PermissionsDialogState extends ConsumerState<_PermissionsDialog> {
 
       // We must check relation to base path from the Rabbi object,
       // not necessarily the one we used as initialDir (since user might have navigated elsewhere)
-      if (!selectedDirectory.startsWith(rabbi.targetPath)) {
+      final base = p.normalize(rabbi.targetPath);
+      final chosen = p.normalize(selectedDirectory);
+      if (!(p.equals(base, chosen) || p.isWithin(base, chosen))) {
         if (mounted) {
           _logService.logWarning(
             'Selected directory ($selectedDirectory) is not within rabbi\'s base path (${rabbi.targetPath}).',
@@ -559,16 +557,9 @@ class _PermissionsDialogState extends ConsumerState<_PermissionsDialog> {
         return;
       }
 
-      String relativePath = selectedDirectory.substring(
-        rabbi.targetPath.length,
-      );
-      relativePath = relativePath.replaceAll(r'\', '/');
-      if (relativePath.startsWith('/')) {
-        relativePath = relativePath.substring(1);
-      }
-      if (relativePath.endsWith('/')) {
-        relativePath = relativePath.substring(0, relativePath.length - 1);
-      }
+      final relativePath =
+          (p.equals(base, chosen) ? '' : p.relative(chosen, from: base))
+              .replaceAll(r'\', '/');
 
       if (mounted) {
         _logService.logInfo(
