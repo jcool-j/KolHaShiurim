@@ -1,4 +1,4 @@
-import 'dart:io' show Platform;
+import 'dart:io' show Platform, exit;
 import 'dart:ffi' as dart_ffi;
 import 'package:ffi/ffi.dart';
 import 'package:go_router/go_router.dart';
@@ -10,6 +10,11 @@ import 'package:win32/win32.dart' as win32;
 class WindowActions {
   static late GoRouter router;
   static VoidCallback? onWindowCloseCallback;
+
+  /// True in the uploader program (kol_hashiurim_uploader.exe). The uploader
+  /// is always a normal window: never full screen, never always on top.
+  static bool isUploader = false;
+  static bool _exiting = false;
 
   static Future<void> init() async {
     await windowManager.setPreventClose(true);
@@ -98,8 +103,23 @@ class WindowActions {
   /// Uploader program: close the window and end the process, so the kiosk
   /// shows again.
   static Future<void> exitUploader() async {
-    await windowManager.setPreventClose(false);
-    await windowManager.destroy();
+    // Idempotent: logout and the window close event can both ask to exit.
+    if (_exiting) return;
+    _exiting = true;
+    try {
+      if (await windowManager.isFullScreen()) {
+        await windowManager.setFullScreen(false);
+      }
+      await windowManager.setAlwaysOnTop(false);
+    } catch (_) {
+      // Ignore: the window is being closed anyway.
+    }
+    try {
+      await windowManager.setPreventClose(false);
+      await windowManager.destroy();
+    } catch (_) {
+      exit(0);
+    }
   }
 
   static Future<void> showAdminPanel() async {
@@ -110,6 +130,14 @@ class WindowActions {
   }
 
   static Future<void> showUserPanel() async {
+    if (isUploader) {
+      // Uploader: keep a normal window so other programs stay reachable.
+      await _switchToUploaderMode();
+      router.go('/user');
+      await windowManager.show();
+      await windowManager.focus();
+      return;
+    }
     await _switchToKioskMode();
     router.go('/user');
     await windowManager.show();
@@ -135,6 +163,10 @@ class WindowActions {
 class _WindowListener extends WindowListener {
   @override
   void onWindowClose() {
+    if (WindowActions.isUploader) {
+      WindowActions.exitUploader();
+      return;
+    }
     WindowActions.onWindowCloseCallback?.call();
   }
 
