@@ -197,65 +197,71 @@ class UserManagementTab extends ConsumerWidget {
           builder: (context, setDialogState) {
             return AlertDialog(
               title: Text(user == null ? 'הוספת משתמש חדש' : 'עריכת משתמש'),
-              content: Form(
-                key: formKey,
-                child: Column(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    TextFormField(
-                      controller: nameController,
-                      decoration: const InputDecoration(
-                        labelText: 'שם המקליט (לזיהוי שלך, לא של התוכנה)',
-                        border: OutlineInputBorder(),
-                      ),
-                      validator: (v) => v!.isEmpty ? 'שדה חובה' : null,
-                      textAlign: TextAlign.start,
-                    ),
-                    const SizedBox(height: 16),
-                    TextFormField(
-                      controller: additionalInfoController,
-                      decoration: const InputDecoration(
-                        labelText: 'פרטים נוספים (טלפון, שיעור, ועד וכו\')',
-                        border: OutlineInputBorder(),
-                      ),
-                      textAlign: TextAlign.start,
-                      minLines: 3,
-                      maxLines: 5,
-                    ),
-                    const SizedBox(height: 16),
-                    DropdownButtonFormField<SignInMethod>(
-                      initialValue: method,
-                      decoration: const InputDecoration(
-                        labelText: 'שיטת זיהוי של המקליט',
-                        border: OutlineInputBorder(),
-                      ),
-                      items: const [
-                        DropdownMenuItem(
-                          value: SignInMethod.passwordOnly,
-                          child: Text('שם משתמש וסיסמה'),
+              // A fixed width, so the dialog does not shrink to the width of
+              // the selected sign-in method and clip the field labels.
+              content: SizedBox(
+                width: 440,
+                child: Form(
+                  key: formKey,
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      TextFormField(
+                        controller: nameController,
+                        decoration: const InputDecoration(
+                          labelText: 'שם המקליט',
+                          helperText: 'לזיהוי שלך, לא של התוכנה',
+                          border: OutlineInputBorder(),
                         ),
-                        DropdownMenuItem(
-                          value: SignInMethod.deviceOnly,
-                          child: Text('זיהוי מכשיר (התקן מחובר)'),
+                        validator: (v) => v!.isEmpty ? 'שדה חובה' : null,
+                        textAlign: TextAlign.start,
+                      ),
+                      const SizedBox(height: 16),
+                      TextFormField(
+                        controller: additionalInfoController,
+                        decoration: const InputDecoration(
+                          labelText: 'פרטים נוספים (טלפון, שיעור, ועד וכו\')',
+                          border: OutlineInputBorder(),
                         ),
-                        DropdownMenuItem(
-                          value: SignInMethod.passwordAndDevice,
-                          child: Text('גם וגם (סיסמה והתקן)'),
+                        textAlign: TextAlign.start,
+                        minLines: 3,
+                        maxLines: 5,
+                      ),
+                      const SizedBox(height: 16),
+                      DropdownButtonFormField<SignInMethod>(
+                        initialValue: method,
+                        decoration: const InputDecoration(
+                          labelText: 'שיטת זיהוי של המקליט',
+                          border: OutlineInputBorder(),
                         ),
-                      ],
-                      onChanged: (v) =>
-                          setDialogState(() => method = v ?? method),
-                    ),
-                    const SizedBox(height: 8),
-                    Text(switch (method) {
-                      SignInMethod.passwordOnly =>
-                        'לאחר השמירה תוזן שם להתחברות וסיסמה.',
-                      SignInMethod.deviceOnly =>
-                        'לאחר השמירה תתבקש לחבר את ההתקן ולאתר אותו לקבלת המספר הסידורי.',
-                      SignInMethod.passwordAndDevice =>
-                        'לאחר השמירה יוצגו גם הגדרות הסיסמה וגם איתור ההתקן.',
-                    }, style: Theme.of(context).textTheme.bodySmall),
-                  ],
+                        items: const [
+                          DropdownMenuItem(
+                            value: SignInMethod.passwordOnly,
+                            child: Text('שם משתמש וסיסמה'),
+                          ),
+                          DropdownMenuItem(
+                            value: SignInMethod.deviceOnly,
+                            child: Text('זיהוי מכשיר (התקן מחובר)'),
+                          ),
+                          DropdownMenuItem(
+                            value: SignInMethod.passwordAndDevice,
+                            child: Text('גם וגם (סיסמה והתקן)'),
+                          ),
+                        ],
+                        onChanged: (v) =>
+                            setDialogState(() => method = v ?? method),
+                      ),
+                      const SizedBox(height: 8),
+                      Text(switch (method) {
+                        SignInMethod.passwordOnly =>
+                          'לאחר השמירה תוזן שם להתחברות וסיסמה.',
+                        SignInMethod.deviceOnly =>
+                          'לאחר השמירה תתבקש לחבר את ההתקן ולאתר אותו לקבלת המספר הסידורי.',
+                        SignInMethod.passwordAndDevice =>
+                          'לאחר השמירה יוצגו גם הגדרות הסיסמה וגם איתור ההתקן.',
+                      }, style: Theme.of(context).textTheme.bodySmall),
+                    ],
+                  ),
                 ),
               ),
               actions: [
