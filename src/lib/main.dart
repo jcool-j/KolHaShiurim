@@ -67,6 +67,7 @@ void main(List<String> args) async {
     });
   }
 
+  WindowActions.isUploader = isUploader;
   await WindowActions.init();
   WindowActions.onWindowCloseCallback = () {
     logService.logUserActivity('Application window closed, logging out.');
