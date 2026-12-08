@@ -9,6 +9,17 @@ import 'package:kol_hashiurim/core/providers/providers.dart';
 import 'package:kol_hashiurim/models/device_info.dart';
 import 'package:kol_hashiurim/services/log_service.dart';
 import 'package:path/path.dart' as p;
+
+/// Opens the add-device dialog with [userId] already selected, so adding a
+/// user with device sign-in is a single flow.
+Future<void> showAddDeviceForUser(BuildContext context, int userId) {
+  return showDialog<void>(
+    context: context,
+    barrierDismissible: false,
+    builder: (context) => _DeviceDialog(initialUserId: userId),
+  );
+}
+
 class DeviceManagementTab extends ConsumerWidget {
   const DeviceManagementTab({super.key});
   @override
@@ -98,6 +109,7 @@ class DeviceManagementTab extends ConsumerWidget {
       ),
     );
   }
+
   void _showDeviceDialog(
     BuildContext context,
     WidgetRef ref, {
@@ -109,6 +121,7 @@ class DeviceManagementTab extends ConsumerWidget {
       builder: (context) => _DeviceDialog(device: device),
     );
   }
+
   void _showDeleteConfirmation(
     BuildContext context,
     String itemType,
@@ -143,12 +156,15 @@ class DeviceManagementTab extends ConsumerWidget {
     );
   }
 }
+
 class _DeviceDialog extends ConsumerStatefulWidget {
   final Device? device;
-  const _DeviceDialog({this.device});
+  final int? initialUserId;
+  const _DeviceDialog({this.device, this.initialUserId});
   @override
   ConsumerState<_DeviceDialog> createState() => __DeviceDialogState();
 }
+
 class __DeviceDialogState extends ConsumerState<_DeviceDialog> {
   late TextEditingController _serialController;
   late TextEditingController _sourcePathController;
@@ -170,7 +186,7 @@ class __DeviceDialogState extends ConsumerState<_DeviceDialog> {
     _sourcePathController = TextEditingController(
       text: widget.device?.sourcePath,
     );
-    _selectedUserId = widget.device?.userId;
+    _selectedUserId = widget.device?.userId ?? widget.initialUserId;
     _restrictSourcePath = widget.device?.restrictSourcePath ?? true;
     _isDisabled = widget.device?.isDisabled ?? false;
     _mountPath = null;
@@ -178,12 +194,14 @@ class __DeviceDialogState extends ConsumerState<_DeviceDialog> {
       _findCurrentMountPath();
     }
   }
+
   @override
   void dispose() {
     _serialController.dispose();
     _sourcePathController.dispose();
     super.dispose();
   }
+
   Future<void> _findCurrentMountPath() async {
     if (widget.device == null) return;
     _logService.logInfo(
@@ -210,6 +228,7 @@ class __DeviceDialogState extends ConsumerState<_DeviceDialog> {
       );
     }
   }
+
   String _generateRandomSerial() {
     final random = Random();
     const chars = 'ABCDEF0123456789';
@@ -229,6 +248,7 @@ class __DeviceDialogState extends ConsumerState<_DeviceDialog> {
     _logService.logInfo('Generated random serial number: $generatedSerial');
     return generatedSerial;
   }
+
   Future<void> _locateDevice() async {
     setState(() => _isLoading = true);
     _logService.logUserActivity('Admin initiated device location process.');
@@ -304,6 +324,7 @@ class __DeviceDialogState extends ConsumerState<_DeviceDialog> {
       }
     }
   }
+
   Future<void> _changeDeviceSerial() async {
     setState(() => _isChangingSerial = true);
     final newSerial = _generateRandomSerial();
@@ -318,18 +339,20 @@ class __DeviceDialogState extends ConsumerState<_DeviceDialog> {
       if (widget.device != null) {
         // updateDevice uses replace(), so every column must be sent or it
         // is reset to its default.
-        await ref.read(databaseProvider).updateDevice(
-          DevicesCompanion(
-            id: drift.Value(widget.device!.id),
-            serialNumber: drift.Value(newSerial),
-            userId: drift.Value(_selectedUserId ?? widget.device!.userId),
-            sourcePath: drift.Value(_sourcePathController.text),
-            isDisabled: drift.Value(widget.device!.isDisabled),
-            restrictSourcePath: drift.Value(
-              widget.device!.restrictSourcePath,
-            ),
-          ),
-        );
+        await ref
+            .read(databaseProvider)
+            .updateDevice(
+              DevicesCompanion(
+                id: drift.Value(widget.device!.id),
+                serialNumber: drift.Value(newSerial),
+                userId: drift.Value(_selectedUserId ?? widget.device!.userId),
+                sourcePath: drift.Value(_sourcePathController.text),
+                isDisabled: drift.Value(widget.device!.isDisabled),
+                restrictSourcePath: drift.Value(
+                  widget.device!.restrictSourcePath,
+                ),
+              ),
+            );
         _logService.logUserActivity(
           'Database updated automatically with new serial for existing device ID: ${widget.device!.id}',
         );
@@ -354,9 +377,7 @@ class __DeviceDialogState extends ConsumerState<_DeviceDialog> {
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
           const SnackBar(
-            content: Text(
-              'שגיאה בשינוי המספר הסידורי. וודא שיש הרשאות מנהל.',
-            ),
+            content: Text('שגיאה בשינוי המספר הסידורי. וודא שיש הרשאות מנהל.'),
             backgroundColor: Colors.red,
           ),
         );
@@ -367,6 +388,7 @@ class __DeviceDialogState extends ConsumerState<_DeviceDialog> {
       }
     }
   }
+
   Future<void> _saveDevice() async {
     if (_formKey.currentState!.validate()) {
       final serialNumber = normalizeSerialNumber(_serialController.text);
@@ -419,6 +441,7 @@ class __DeviceDialogState extends ConsumerState<_DeviceDialog> {
       );
     }
   }
+
   @override
   Widget build(BuildContext context) {
     final usersAsync = ref.watch(allUsersProvider);
