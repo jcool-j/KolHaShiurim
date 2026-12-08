@@ -5,13 +5,13 @@ import 'package:just_audio/just_audio.dart';
 import 'package:kosher_dart/kosher_dart.dart';
 import 'package:material_hebrew_date_picker/material_hebrew_date_picker.dart';
 import 'package:path/path.dart' as p;
+import 'package:kol_hashiurim/utils/safe_subfolder.dart';
 import 'package:kol_hashiurim/core/database/database.dart';
 import 'package:kol_hashiurim/core/providers/providers.dart';
 import 'package:kol_hashiurim/models/app_user.dart';
 import 'package:kol_hashiurim/models/device_info.dart';
 import 'package:kol_hashiurim/features/user_panel/providers/user_panel_providers.dart';
 import 'package:kol_hashiurim/features/user_panel/utils/permission_selection.dart';
-import 'package:kol_hashiurim/services/device_service.dart';
 import 'package:kol_hashiurim/services/log_service.dart';
 import 'package:kol_hashiurim/utils/lesson_file_name.dart';
 import 'package:kol_hashiurim/utils/wav_utils.dart';
@@ -234,7 +234,7 @@ class _TransferDetailsPanelState extends ConsumerState<TransferDetailsPanel> {
     final baseDirectory = permission.rabbi.targetPath;
     final destinationDirectory =
         (specificPath != null && specificPath.isNotEmpty)
-        ? p.join(baseDirectory, specificPath)
+        ? (joinInside(baseDirectory, specificPath) ?? baseDirectory)
         : baseDirectory;
     int nextNumber = 1;
     try {

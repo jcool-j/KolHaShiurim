@@ -8,6 +8,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:kol_hashiurim/core/database/database.dart';
 import 'package:kol_hashiurim/core/providers/providers.dart';
 import 'package:kol_hashiurim/services/password_verifier.dart';
+import 'package:kol_hashiurim/utils/safe_subfolder.dart';
 
 class SettingsTab extends ConsumerWidget {
   const SettingsTab({super.key});
@@ -279,7 +280,9 @@ class SettingsTab extends ConsumerWidget {
                   UserRabbiPermissionsCompanion.insert(
                     userId: newUserId,
                     rabbiId: newRabbiId,
-                    specificPath: drift.Value(permMap['specificPath']),
+                    specificPath: drift.Value(
+                      _cleanBackupSubfolders(permMap['specificPath']),
+                    ),
                     canManageFiles: drift.Value(
                       permMap['canManageFiles'] as bool? ?? false,
                     ),
@@ -791,4 +794,25 @@ class _AdminPasswordDialogState extends State<_AdminPasswordDialog> {
       ),
     );
   }
+}
+
+/// Drops subfolders from a backup that could leave the rabbi's folder.
+String? _cleanBackupSubfolders(Object? raw) {
+  if (raw is! String || raw.isEmpty) return null;
+  try {
+    final decoded = json.decode(raw);
+    if (decoded is List) {
+      final cleaned = <String>[];
+      for (final item in decoded) {
+        if (item is! String) continue;
+        final value = cleanSubfolder(item);
+        if (value != null && value.isNotEmpty) cleaned.add(value);
+      }
+      return json.encode(cleaned);
+    }
+  } catch (_) {
+    // Legacy plain-text value: handled below.
+  }
+  final value = cleanSubfolder(raw);
+  return value ?? json.encode(<String>[]);
 }

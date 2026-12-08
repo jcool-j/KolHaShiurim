@@ -54,11 +54,13 @@ class _UserSignInDialogState extends State<UserSignInDialog> {
         passwordVerifier: verifier,
       );
       if (mounted) Navigator.of(context).pop();
-    } catch (_) {
+    } catch (error) {
       if (!mounted) return;
       setState(() {
         _saving = false;
-        _error = 'ההגדרות לא נשמרו. ודא ששם הכניסה פנוי ונסה שוב.';
+        _error = error is StateError
+            ? 'ההגדרות לא נשמרו. יש להזין סיסמה.'
+            : 'ההגדרות לא נשמרו. ודא ששם הכניסה פנוי ונסה שוב.';
       });
     }
   }

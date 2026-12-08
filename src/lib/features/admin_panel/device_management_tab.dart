@@ -272,7 +272,9 @@ class __DeviceDialogState extends ConsumerState<_DeviceDialog> {
       ConnectedDeviceInfo? foundDrive;
       try {
         foundDrive = connectedDevices.firstWhere(
-          (d) => selectedPath.startsWith(d.mountPath),
+          (d) =>
+              p.equals(selectedPath, d.mountPath) ||
+              p.isWithin(d.mountPath, selectedPath),
         );
       } on StateError {
         foundDrive = null;
@@ -327,7 +329,27 @@ class __DeviceDialogState extends ConsumerState<_DeviceDialog> {
 
   Future<void> _changeDeviceSerial() async {
     setState(() => _isChangingSerial = true);
-    final newSerial = _generateRandomSerial();
+    final db = ref.read(databaseProvider);
+    final oldSerial = _serialController.text;
+    // The new serial must be free before the drive is touched.
+    var newSerial = _generateRandomSerial();
+    for (var i = 0; i < 10; i++) {
+      if (await db.getDeviceBySerial(newSerial) == null) break;
+      newSerial = _generateRandomSerial();
+    }
+    if (await db.getDeviceBySerial(newSerial) != null) {
+      if (mounted) {
+        setState(() => _isChangingSerial = false);
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text('לא נמצא מספר סידורי פנוי. נסה שוב.'),
+            backgroundColor: Colors.red,
+          ),
+        );
+      }
+      return;
+    }
+    var driveChanged = false;
     _logService.logUserActivity(
       'Admin initiating auto-change of device serial at $_mountPath to new random serial: $newSerial',
     );
@@ -335,6 +357,7 @@ class __DeviceDialogState extends ConsumerState<_DeviceDialog> {
       final resultMessage = await ref
           .read(deviceServiceProvider)
           .changeVolumeSerialNumber(_mountPath!, newSerial);
+      driveChanged = true;
       _serialController.text = newSerial;
       if (widget.device != null) {
         // updateDevice uses replace(), so every column must be sent or it
@@ -376,9 +399,16 @@ class __DeviceDialogState extends ConsumerState<_DeviceDialog> {
       );
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(
-            content: Text('שגיאה בשינוי המספר הסידורי. וודא שיש הרשאות מנהל.'),
+          SnackBar(
+            content: Text(
+              driveChanged
+                  ? 'המספר הסידורי של הכונן הוחלף מ-$oldSerial ל-$newSerial, '
+                        'אבל עדכון הרשומה במערכת נכשל. יש לעדכן ידנית את ההתקן '
+                        'למספר $newSerial.'
+                  : 'שגיאה בשינוי המספר הסידורי. וודא שיש הרשאות מנהל.',
+            ),
             backgroundColor: Colors.red,
+            duration: const Duration(seconds: 10),
           ),
         );
       }

@@ -4,6 +4,7 @@ import 'package:drift/drift.dart';
 import 'package:drift/native.dart';
 import 'package:path_provider/path_provider.dart';
 import 'package:path/path.dart' as p;
+import 'package:kol_hashiurim/utils/safe_subfolder.dart';
 part 'tables.dart';
 part 'database.g.dart';
 
@@ -116,8 +117,9 @@ class AppDatabase extends _$AppDatabase {
   Future<int> deleteUser(int id) => transaction(() async {
     await (delete(userCredentials)..where((c) => c.userId.equals(id))).go();
     await (delete(devices)..where((d) => d.userId.equals(id))).go();
-    await (delete(userRabbiPermissions)..where((p) => p.userId.equals(id)))
-        .go();
+    await (delete(
+      userRabbiPermissions,
+    )..where((p) => p.userId.equals(id))).go();
     await (delete(transfers)..where((t) => t.userId.equals(id))).go();
     return (delete(users)..where((u) => u.id.equals(id))).go();
   });
@@ -157,7 +159,12 @@ class AppDatabase extends _$AppDatabase {
     required String username,
     String? passwordVerifier,
   }) => transaction(() async {
-    if (method != SignInMethod.deviceOnly) {
+    if (method == SignInMethod.deviceOnly) {
+      // Device-only users have no username, so the name is free again.
+      await (delete(
+        userCredentials,
+      )..where((c) => c.userId.equals(userId))).go();
+    } else {
       final verifier =
           passwordVerifier ??
           (await getUserCredentials(userId))?.passwordVerifier;
@@ -197,6 +204,9 @@ class AppDatabase extends _$AppDatabase {
                     SignInMethod.passwordAndDevice,
                   )),
         );
+    query
+      ..orderBy([OrderingTerm.asc(userCredentials.userId)])
+      ..limit(1);
     final row = await query.getSingleOrNull();
     if (row == null) return null;
     return (
@@ -221,9 +231,13 @@ class AppDatabase extends _$AppDatabase {
     });
   }
 
-  Future<Device?> getDeviceBySerial(String serial) => (select(
-    devices,
-  )..where((d) => _serialMatches(d.serialNumber, serial))).getSingleOrNull();
+  /// First device with this serial. Duplicate or legacy rows must not throw.
+  Future<Device?> getDeviceBySerial(String serial) =>
+      (select(devices)
+            ..where((d) => _serialMatches(d.serialNumber, serial))
+            ..orderBy([(d) => OrderingTerm.asc(d.id)])
+            ..limit(1))
+          .getSingleOrNull();
 
   Future<DeviceWithUser?> findDeviceOnlySignIn(String serial) async {
     final query =
@@ -235,6 +249,9 @@ class AppDatabase extends _$AppDatabase {
               users.isDisabled.equals(false) &
               users.signInMethod.equalsValue(SignInMethod.deviceOnly),
         );
+    query
+      ..orderBy([OrderingTerm.asc(devices.id)])
+      ..limit(1);
     final row = await query.getSingleOrNull();
     if (row == null) return null;
     return DeviceWithUser(
@@ -255,8 +272,9 @@ class AppDatabase extends _$AppDatabase {
   Future<bool> updateRabbi(RabbisCompanion rabbi) =>
       update(rabbis).replace(rabbi);
   Future<int> deleteRabbi(int id) => transaction(() async {
-    await (delete(userRabbiPermissions)..where((p) => p.rabbiId.equals(id)))
-        .go();
+    await (delete(
+      userRabbiPermissions,
+    )..where((p) => p.rabbiId.equals(id))).go();
     return (delete(rabbis)..where((r) => r.id.equals(id))).go();
   });
 
@@ -314,10 +332,15 @@ class AppDatabase extends _$AppDatabase {
       for (final entry in permissions.entries) {
         final rabbiId = entry.key;
         final paths = entry.value;
-        final cleanPaths = paths
-            .where((p) => p != null && p.trim().isNotEmpty)
-            .map((p) => p!.trim())
-            .toList();
+        final cleanPaths = <String>[];
+        for (final raw in paths) {
+          if (raw == null || raw.trim().isEmpty) continue;
+          final cleaned = cleanSubfolder(raw);
+          if (cleaned == null) {
+            throw ArgumentError('Invalid subfolder: $raw');
+          }
+          if (cleaned.isNotEmpty) cleanPaths.add(cleaned);
+        }
         final specificPathJson = json.encode(cleanPaths);
         await into(userRabbiPermissions).insert(
           UserRabbiPermissionsCompanion.insert(

@@ -16,6 +16,9 @@ class _AdminLockScreenState extends ConsumerState<AdminLockScreen> {
   final _controller = TextEditingController();
   bool _checking = false;
   bool _wrongPassword = false;
+  String? _lockMessage;
+  int _failedAttempts = 0;
+  DateTime? _lockedUntil;
 
   @override
   void dispose() {
@@ -26,17 +29,35 @@ class _AdminLockScreenState extends ConsumerState<AdminLockScreen> {
   Future<void> _unlock() async {
     final password = _controller.text;
     if (password.isEmpty || _checking) return;
+    final lockedUntil = _lockedUntil;
+    if (lockedUntil != null && DateTime.now().isBefore(lockedUntil)) {
+      final seconds = lockedUntil.difference(DateTime.now()).inSeconds + 1;
+      setState(
+        () => _lockMessage = 'יותר מדי ניסיונות. נסה שוב בעוד $seconds שניות.',
+      );
+      return;
+    }
     setState(() {
       _checking = true;
       _wrongPassword = false;
+      _lockMessage = null;
     });
     final verifier = (await ref.read(databaseProvider).getAppSettings())
         .adminPasswordVerifier;
     final matches = await matchesPasswordVerifier(password, verifier);
     if (!mounted) return;
     if (matches) {
+      _failedAttempts = 0;
       ref.read(adminUnlockedProvider.notifier).state = true;
     } else {
+      _failedAttempts++;
+      if (_failedAttempts >= 5) {
+        // After 5 wrong tries wait 10 seconds, doubling on each further
+        // failure up to 5 minutes.
+        final extra = _failedAttempts - 5;
+        final wait = (10 * (1 << (extra > 5 ? 5 : extra))).clamp(10, 300);
+        _lockedUntil = DateTime.now().add(Duration(seconds: wait));
+      }
       setState(() {
         _checking = false;
         _wrongPassword = true;
@@ -71,7 +92,8 @@ class _AdminLockScreenState extends ConsumerState<AdminLockScreen> {
                   onSubmitted: (_) => _unlock(),
                   decoration: InputDecoration(
                     labelText: 'סיסמת ניהול',
-                    errorText: _wrongPassword ? 'סיסמה שגויה' : null,
+                    errorText:
+                        _lockMessage ?? (_wrongPassword ? 'סיסמה שגויה' : null),
                   ),
                 ),
                 const SizedBox(height: 16),
