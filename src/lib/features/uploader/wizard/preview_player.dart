@@ -4,6 +4,7 @@ import 'dart:io';
 import 'package:flutter/material.dart';
 import 'package:just_audio/just_audio.dart';
 import 'package:path/path.dart' as p;
+import 'package:kol_hashiurim/utils/duration_probe.dart';
 import 'package:kol_hashiurim/utils/wav_utils.dart';
 
 Duration _clampSeek(Duration d) => d < Duration.zero ? Duration.zero : d;
@@ -36,6 +37,9 @@ class _PreviewPlayerState extends State<PreviewPlayer> {
   final AudioPlayer _player = AudioPlayer();
   File? _tempFile;
   Duration? _wavDuration;
+  Duration? _probedDuration;
+  StreamSubscription<Duration?>? _durationSub;
+  int _loadId = 0;
   double _speed = 1.0;
   String? _error;
 
@@ -66,10 +70,19 @@ class _PreviewPlayerState extends State<PreviewPlayer> {
   }
 
   Future<void> _load() async {
+    final loadId = ++_loadId;
     try {
       await _player.stop();
       await _clearTemp();
       _wavDuration = null;
+      _probedDuration = null;
+      await _durationSub?.cancel();
+      // The player can learn the length after the file is loaded: report it.
+      _durationSub = _player.durationStream.listen((d) {
+        if (d != null && d > Duration.zero && loadId == _loadId) {
+          widget.onDuration?.call(_wavDuration ?? d);
+        }
+      });
       var path = widget.file.path;
       if (p.extension(path).toLowerCase() == '.wav') {
         final info = await readWavInfo(widget.file);
@@ -89,7 +102,15 @@ class _PreviewPlayerState extends State<PreviewPlayer> {
       }
       final loaded = await _player.setFilePath(path);
       await _player.setSpeed(_speed);
-      widget.onDuration?.call(_wavDuration ?? loaded);
+      var known = _wavDuration ?? loaded;
+      if (known == null || known <= Duration.zero) {
+        // The player gave no length (common for MP3 without a length header
+        // and for some recorder files). Ask ffmpeg, so end-trim still works.
+        known = await probeAudioDuration(widget.file);
+        if (loadId != _loadId) return;
+        _probedDuration = known;
+      }
+      widget.onDuration?.call(known);
       if (mounted) setState(() => _error = null);
     } catch (e) {
       if (mounted) setState(() => _error = 'לא ניתן לנגן את הקובץ');
@@ -98,6 +119,7 @@ class _PreviewPlayerState extends State<PreviewPlayer> {
 
   @override
   void dispose() {
+    unawaited(_durationSub?.cancel());
     unawaited(_player.dispose());
     unawaited(_clearTemp());
     super.dispose();
@@ -114,7 +136,8 @@ class _PreviewPlayerState extends State<PreviewPlayer> {
         StreamBuilder<Duration?>(
           stream: _player.durationStream,
           builder: (context, durationSnapshot) {
-            final total = _wavDuration ?? durationSnapshot.data;
+            final total =
+                _wavDuration ?? durationSnapshot.data ?? _probedDuration;
             return StreamBuilder<Duration>(
               stream: _player.positionStream,
               builder: (context, positionSnapshot) {
@@ -169,9 +192,8 @@ class _PreviewPlayerState extends State<PreviewPlayer> {
             IconButton(
               icon: const Icon(Icons.forward_10),
               tooltip: 'קדימה 10 שניות',
-              onPressed: () => _player.seek(
-                _player.position + const Duration(seconds: 10),
-              ),
+              onPressed: () =>
+                  _player.seek(_player.position + const Duration(seconds: 10)),
             ),
             const SizedBox(width: 16),
             const Text('מהירות:'),
