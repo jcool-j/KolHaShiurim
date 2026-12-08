@@ -18,6 +18,7 @@ import 'package:kol_hashiurim/models/app_user.dart';
 import 'package:kol_hashiurim/models/device_info.dart';
 import 'package:kol_hashiurim/services/device_service.dart';
 import 'package:kol_hashiurim/features/uploader/removable_source_picker.dart';
+import 'package:kol_hashiurim/tray/window_actions.dart';
 import 'package:kol_hashiurim/utils/file_name_sanitizer.dart';
 
 /// What was uploaded last, so the upload can be undone for a short time.
@@ -118,7 +119,11 @@ class _UploadWizardScreenState extends ConsumerState<UploadWizardScreen> {
 
   Duration get _cutStart => _readDuration(_startH, _startM, _startS);
   Duration get _cutEnd => _readDuration(_endH, _endM, _endS);
-  bool get _hasTrim => _cutStart > Duration.zero || _cutEnd > Duration.zero;
+  bool get _isAudioSelected =>
+      _selectedFile != null && isAudioFile(_selectedFile!.path);
+
+  bool get _hasTrim =>
+      _isAudioSelected && (_cutStart > Duration.zero || _cutEnd > Duration.zero);
 
   bool get _isPasswordAccount => ref.read(authStateProvider).maybeMap(
         user: (u) => u.user.signInMethod != SignInMethod.deviceOnly,
@@ -325,11 +330,13 @@ class _UploadWizardScreenState extends ConsumerState<UploadWizardScreen> {
         originals.add((file: toUpload, stat: await toUpload.stat()));
       }
       if (!mounted) return;
+      // Only audio is converted. Documents are copied as they are.
+      final convert = settings.convertToMp3 && isAudioFile(toUpload.path);
       final fileName = _fileName(
         name,
-        settings.convertToMp3 ? '.mp3' : p.extension(toUpload.path),
+        convert ? '.mp3' : p.extension(toUpload.path),
       );
-      final published = settings.convertToMp3
+      final published = convert
           ? await fileService.convertAndCopyFile(
               sourceFile: toUpload,
               destinationDirectory: destinationDirectory,
@@ -413,23 +420,46 @@ class _UploadWizardScreenState extends ConsumerState<UploadWizardScreen> {
   }
 
   /// Applies the delete-source choice once the upload can no longer be undone.
-  Future<void> _finalizeRecord() async {
+  /// The work is tracked so closing the uploader waits for it.
+  Future<void> _finalizeRecord() {
     final record = _record;
     _record = null;
-    if (record == null) return;
+    if (record == null) return Future.value();
+    final work = _applyRecord(record);
+    WindowActions.trackBeforeExit(work);
+    return work;
+  }
+
+  Future<void> _applyRecord(_UploadRecord record) async {
     // The trimmed copy is a working file - remove it once the upload can
     // no longer be undone, even when the user keeps the source (#21).
     final filesToDelete = record.deleteSource
         ? record.originals
         : record.originals.skip(1).toList();
+    ConnectedDeviceInfo? current;
+    try {
+      current = await record.devices.findBySerial(record.device.serialNumber);
+    } catch (_) {
+      current = null;
+    }
+    // The drive letter can change after the upload; follow the device by
+    // its serial number instead of the path pinned at upload time.
+    if (current == null) return;
     for (final source in filesToDelete) {
       try {
         if (!await _matchesSnapshot(record.published, record.publishedStat)) {
           return;
         }
-        if (!await record.devices.isDeviceMounted(record.device)) return;
-        if (await _matchesSnapshot(source.file, source.stat)) {
-          await source.file.delete();
+        var file = source.file;
+        if (!p.equals(current.mountPath, record.device.mountPath)) {
+          final relative = p.relative(
+            file.path,
+            from: record.device.mountPath,
+          );
+          file = File(p.join(current.mountPath, relative));
+        }
+        if (await _matchesSnapshot(file, source.stat)) {
+          await file.delete();
         }
       } catch (_) {
         // The device may already be unplugged.
@@ -540,6 +570,11 @@ class _UploadWizardScreenState extends ConsumerState<UploadWizardScreen> {
       ),
     );
     if (ok == true && mounted) {
+      _undoTimer?.cancel();
+      _logoutAfterBubble = false;
+      // Apply the pending delete-source choice before the window closes.
+      await _finalizeRecord();
+      if (!mounted) return;
       ref.read(authStateProvider.notifier).logout();
     }
   }
@@ -789,15 +824,17 @@ class _UploadWizardScreenState extends ConsumerState<UploadWizardScreen> {
           ],
         ),
         const SizedBox(height: 24),
-        Text('חיתוך הקובץ', style: Theme.of(context).textTheme.titleMedium),
-        const SizedBox(height: 4),
-        const Text(
-          'החיתוך נעשה על עותק. בהתקן יישארו הקובץ המקורי והעותק החתוך.',
-        ),
-        const SizedBox(height: 8),
-        _trimRow('מחק מתחילת השיעור', _startH, _startM, _startS),
-        const SizedBox(height: 8),
-        _trimRow('מחק מסוף השיעור', _endH, _endM, _endS),
+        if (_isAudioSelected) ...[
+          Text('חיתוך הקובץ', style: Theme.of(context).textTheme.titleMedium),
+          const SizedBox(height: 4),
+          const Text(
+            'החיתוך נעשה על עותק. בהתקן יישארו הקובץ המקורי והעותק החתוך.',
+          ),
+          const SizedBox(height: 8),
+          _trimRow('מחק מתחילת השיעור', _startH, _startM, _startS),
+          const SizedBox(height: 8),
+          _trimRow('מחק מסוף השיעור', _endH, _endM, _endS),
+        ],
         if (_message != null) ...[
           const SizedBox(height: 12),
           Text(_message!),

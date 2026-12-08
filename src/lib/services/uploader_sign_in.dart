@@ -7,6 +7,7 @@ enum PasswordSignInStatus {
   signedIn,
   invalidCredentials,
   registeredDeviceRequired,
+  deviceScanFailed,
 }
 
 typedef PasswordSignInResult = ({
@@ -19,6 +20,7 @@ Future<PasswordSignInResult> authenticateUploader({
   required String username,
   required String password,
   required Future<List<ConnectedDeviceInfo>> Function() scanDevices,
+  bool Function()? scanFailed,
 }) async {
   const invalid = (
     status: PasswordSignInStatus.invalidCredentials,
@@ -73,6 +75,9 @@ Future<PasswordSignInResult> authenticateUploader({
         ),
       );
     }
+  }
+  if (scanFailed?.call() ?? false) {
+    return (status: PasswordSignInStatus.deviceScanFailed, session: null);
   }
   return (status: PasswordSignInStatus.registeredDeviceRequired, session: null);
 }

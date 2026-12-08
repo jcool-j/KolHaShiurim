@@ -15,6 +15,14 @@ class WindowActions {
   /// is always a normal window: never full screen, never always on top.
   static bool isUploader = false;
   static bool _exiting = false;
+  static final List<Future<void>> _pendingBeforeExit = [];
+
+  /// Work that must finish before the uploader window is destroyed, such as
+  /// deleting the source file chosen for deletion after an upload.
+  static void trackBeforeExit(Future<void> work) {
+    _pendingBeforeExit.add(work);
+    work.whenComplete(() => _pendingBeforeExit.remove(work));
+  }
 
   static Future<void> init() async {
     await windowManager.setPreventClose(true);
@@ -106,6 +114,15 @@ class WindowActions {
     // Idempotent: logout and the window close event can both ask to exit.
     if (_exiting) return;
     _exiting = true;
+    try {
+      if (_pendingBeforeExit.isNotEmpty) {
+        await Future.wait(
+          List.of(_pendingBeforeExit),
+        ).timeout(const Duration(seconds: 10));
+      }
+    } catch (_) {
+      // Do not block closing when the pending work hangs or fails.
+    }
     try {
       if (await windowManager.isFullScreen()) {
         await windowManager.setFullScreen(false);

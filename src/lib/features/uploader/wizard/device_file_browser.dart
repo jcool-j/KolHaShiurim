@@ -4,6 +4,10 @@ import 'package:flutter/material.dart';
 import 'package:path/path.dart' as p;
 import 'package:kol_hashiurim/services/file_service.dart';
 
+/// True for audio files. Documents are never converted or trimmed.
+bool isAudioFile(String path) =>
+    _audioExtensions.contains(p.extension(path).toLowerCase());
+
 const _audioExtensions = {
   '.mp3',
   '.wav',
