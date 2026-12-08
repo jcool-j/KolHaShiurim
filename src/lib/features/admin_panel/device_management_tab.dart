@@ -419,9 +419,63 @@ class __DeviceDialogState extends ConsumerState<_DeviceDialog> {
     }
   }
 
+  /// The other device that already has this serial, with the name of the
+  /// user it is tied to. Null when the serial is free.
+  Future<({Device device, String? userName})?> _serialOwner(
+    String serialNumber,
+  ) async {
+    final db = ref.read(databaseProvider);
+    final existing = await db.getDeviceBySerial(serialNumber);
+    if (existing == null || existing.id == widget.device?.id) return null;
+    String? userName;
+    for (final user in await db.getAllUsers()) {
+      if (user.id == existing.userId) userName = user.name;
+    }
+    return (device: existing, userName: userName);
+  }
+
+  /// Tells the admin who holds the serial and offers to delete that device,
+  /// which frees the serial for this save. True when it was deleted.
+  Future<bool> _offerToFreeSerial(
+    ({Device device, String? userName}) owner,
+  ) async {
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (dialogContext) => AlertDialog(
+        title: const Text('המספר הסידורי כבר בשימוש'),
+        content: Text(
+          '${serialAlreadyTakenMessage(owner.userName)}\n\n'
+          'למחוק את ההתקן הקיים ולהגדיר אותו כאן?',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(dialogContext).pop(false),
+            child: const Text('ביטול'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.of(dialogContext).pop(true),
+            child: const Text('מחק את ההתקן הקיים והמשך'),
+          ),
+        ],
+      ),
+    );
+    if (confirmed != true) return false;
+    await ref.read(databaseProvider).deleteDevice(owner.device.id);
+    _logService.logUserActivity(
+      'Admin deleted device ID ${owner.device.id} (serial '
+      '${owner.device.serialNumber}, user: ${owner.userName}) to free the '
+      'serial for another device.',
+    );
+    return true;
+  }
+
   Future<void> _saveDevice() async {
     if (_formKey.currentState!.validate()) {
       final serialNumber = normalizeSerialNumber(_serialController.text);
+      final owner = await _serialOwner(serialNumber);
+      if (owner != null) {
+        if (!mounted || !await _offerToFreeSerial(owner)) return;
+      }
       // updateDevice uses replace(), so edits must send every column.
       final companion = DevicesCompanion(
         serialNumber: drift.Value(serialNumber),
@@ -458,8 +512,12 @@ class __DeviceDialogState extends ConsumerState<_DeviceDialog> {
           if (e.toString().contains(
             'UNIQUE constraint failed: devices.serial_number',
           )) {
-            errorMessage = 'המספר הסידורי שהוזן כבר קיים במערכת.';
+            final owner = await _serialOwner(serialNumber);
+            errorMessage = owner == null
+                ? 'המספר הסידורי שהוזן כבר קיים במערכת.'
+                : serialAlreadyTakenMessage(owner.userName);
           }
+          if (!mounted) return;
           ScaffoldMessenger.of(context).showSnackBar(
             SnackBar(content: Text(errorMessage), backgroundColor: Colors.red),
           );
@@ -607,4 +665,13 @@ class __DeviceDialogState extends ConsumerState<_DeviceDialog> {
       ],
     );
   }
+}
+
+/// Message for a serial number that already belongs to a device.
+String serialAlreadyTakenMessage(String? userName) {
+  final who = (userName == null || userName.trim().isEmpty)
+      ? 'משתמש אחר'
+      : 'המשתמש $userName';
+  return 'המספר הסידורי כבר מזוהה במערכת עם $who. '
+      'מחק אותו תחילה ואז הגדר מחדש כאן.';
 }
