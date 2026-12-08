@@ -137,8 +137,8 @@ class _ReviewerPasswordDialogState extends State<_ReviewerPasswordDialog> {
           enableSuggestions: false,
           decoration: const InputDecoration(labelText: 'סיסמה חדשה'),
           validator: (value) =>
-              (value ?? '').runes.length < 8 || (value ?? '').length > 1024
-              ? 'יש לבחור סיסמה באורך של 8 תווים לפחות.'
+              (value ?? '').runes.length < 4 || (value ?? '').length > 1024
+              ? 'יש לבחור סיסמה באורך של 4 תווים לפחות.'
               : null,
           onFieldSubmitted: (_) => _submit(),
         ),

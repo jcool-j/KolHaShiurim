@@ -133,9 +133,9 @@ class _UserSignInDialogState extends State<UserSignInDialog> {
                         if (password.isEmpty && widget.username != null) {
                           return null;
                         }
-                        if (password.runes.length < 8 ||
+                        if (password.runes.length < 4 ||
                             password.length > 1024) {
-                          return 'הסיסמה צריכה להכיל לפחות 8 תווים.';
+                          return 'הסיסמה צריכה להכיל לפחות 4 תווים.';
                         }
                         return null;
                       },

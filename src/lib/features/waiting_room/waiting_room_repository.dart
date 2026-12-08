@@ -51,10 +51,10 @@ class WaitingRoomRepository {
   }) async {
     String? verifier;
     if (reviewerPassword != null) {
-      if (reviewerPassword.runes.length < 8 ||
+      if (reviewerPassword.runes.length < 4 ||
           reviewerPassword.length > 1024) {
         throw ArgumentError(
-          'Reviewer password must have at least 8 characters.',
+          'Reviewer password must have at least 4 characters.',
         );
       }
       verifier = await createPasswordVerifier(reviewerPassword);
