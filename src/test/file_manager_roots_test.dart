@@ -44,6 +44,6 @@ void main() {
       ),
     ]);
     expect(roots.map((r) => r.relativePath), ['weekly', 'special/shabbat']);
-    expect(roots.last.absolutePath, path.join('/base/A', 'special/shabbat'));
+    expect(roots.last.absolutePath, path.normalize(path.join('/base/A', 'special/shabbat')));
   });
 }
