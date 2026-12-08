@@ -37,10 +37,12 @@ void main(List<String> args) async {
   logService.logInfo('startSilently = $startSilently');
   logService.logInfo('Process args: $args');
 
-  const WindowOptions windowOptions = WindowOptions(
-    size: Size(1280, 720),
+  // A distinct title per program, so the window lookup by title in
+  // WindowActions never matches the other program's window.
+  final windowOptions = WindowOptions(
+    size: const Size(1280, 720),
     center: true,
-    title: 'קול השיעורים',
+    title: isUploader ? 'קול השיעורים - העלאה' : 'קול השיעורים',
   );
 
   if (isUploader) {

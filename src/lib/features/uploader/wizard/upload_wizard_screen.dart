@@ -91,6 +91,16 @@ class _UploadWizardScreenState extends ConsumerState<UploadWizardScreen> {
   int _undoLeft = 0;
 
   @override
+  void initState() {
+    super.initState();
+    // The manager program may have changed the settings (documents, MP3)
+    // after this program started; drift only sees writes of its own process.
+    Future.microtask(() {
+      if (mounted) ref.invalidate(appSettingsProvider);
+    });
+  }
+
+  @override
   void dispose() {
     _undoTimer?.cancel();
     unawaited(_finalizeRecord());

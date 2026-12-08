@@ -401,6 +401,8 @@ LazyDatabase _openConnection([Directory? directory]) {
       file,
       setup: (database) {
         database.execute('PRAGMA journal_mode=WAL;');
+        // Two programs share this file; wait for a lock instead of failing.
+        database.execute('PRAGMA busy_timeout=5000;');
       },
     );
   });
