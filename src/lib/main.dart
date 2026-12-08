@@ -7,6 +7,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:kol_hashiurim/core/providers/providers.dart';
 import 'package:kol_hashiurim/core/router/router.dart';
 import 'package:kol_hashiurim/sponsor_banner.dart';
+import 'package:kol_hashiurim/tray/admin_elevation.dart';
 import 'package:kol_hashiurim/tray/tray_initializer.dart';
 import 'package:kol_hashiurim/tray/window_actions.dart';
 import 'package:window_manager/window_manager.dart';
@@ -71,6 +72,10 @@ void main(List<String> args) async {
 
   WindowActions.isUploader = isUploader;
   await WindowActions.init();
+  WindowActions.onBeforeExit = () async {
+    await logService.logInfo('Application exiting.');
+    await logService.flush();
+  };
   WindowActions.onWindowCloseCallback = () {
     logService.logUserActivity('Application window closed, logging out.');
     container.read(authStateProvider.notifier).logout();
@@ -90,6 +95,13 @@ void main(List<String> args) async {
   logService.logInfo('App settings loaded.');
 
   runApp(UncontrolledProviderScope(container: container, child: const MyApp()));
+
+  if (!isUploader && !startSilently) {
+    // Serial changes need administrator rights: ask once, up front.
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      askForAdminIfNeeded(router.routerDelegate.navigatorKey.currentContext);
+    });
+  }
 }
 
 class MyApp extends ConsumerWidget {

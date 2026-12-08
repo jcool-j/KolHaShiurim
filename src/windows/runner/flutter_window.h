@@ -15,6 +15,12 @@ class FlutterWindow : public Win32Window {
   explicit FlutterWindow(const flutter::DartProject& project);
   virtual ~FlutterWindow();
 
+  // When set, a close request that the Dart side does not finish within
+  // |milliseconds| ends the process, so a stuck app never hangs on the red X.
+  void SetCloseWatchdog(unsigned int milliseconds) {
+    close_watchdog_ms_ = milliseconds;
+  }
+
  protected:
   // Win32Window:
   bool OnCreate() override;
@@ -23,6 +29,8 @@ class FlutterWindow : public Win32Window {
                          LPARAM const lparam) noexcept override;
 
  private:
+  unsigned int close_watchdog_ms_ = 0;
+
   // The project to run.
   flutter::DartProject project_;
 

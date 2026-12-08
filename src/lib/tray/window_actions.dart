@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:io' show Platform, exit;
 import 'dart:ffi' as dart_ffi;
 import 'package:ffi/ffi.dart';
@@ -10,6 +11,9 @@ import 'package:win32/win32.dart' as win32;
 class WindowActions {
   static late GoRouter router;
   static VoidCallback? onWindowCloseCallback;
+
+  /// Quick cleanup run before the process ends (for example flushing the log).
+  static Future<void> Function()? onBeforeExit;
 
   /// True in the uploader program (kol_hashiurim_uploader.exe). The uploader
   /// is always a normal window: never full screen, never always on top.
@@ -118,7 +122,7 @@ class WindowActions {
       if (_pendingBeforeExit.isNotEmpty) {
         await Future.wait(
           List.of(_pendingBeforeExit),
-        ).timeout(const Duration(seconds: 10));
+        ).timeout(const Duration(seconds: 4));
       }
     } catch (_) {
       // Do not block closing when the pending work hangs or fails.
@@ -131,12 +135,32 @@ class WindowActions {
     } catch (_) {
       // Ignore: the window is being closed anyway.
     }
+    await _runBeforeExit();
     try {
       await windowManager.setPreventClose(false);
       await windowManager.destroy();
     } catch (_) {
-      exit(0);
+      _killProcess();
     }
+    // Backstop: the native runner ends the process when the window is gone.
+    // If that did not happen, end it here instead of waiting on shutdown.
+    Timer(const Duration(seconds: 3), _killProcess);
+  }
+
+  static Future<void> _runBeforeExit() async {
+    try {
+      await onBeforeExit?.call().timeout(const Duration(seconds: 2));
+    } catch (_) {
+      // Never block closing on cleanup.
+    }
+  }
+
+  /// Ends the process at once, without waiting for isolates or plugins.
+  static void _killProcess() {
+    if (Platform.isWindows) {
+      win32.TerminateProcess(win32.GetCurrentProcess(), 0);
+    }
+    exit(0);
   }
 
   static Future<void> showAdminPanel() async {
@@ -172,8 +196,17 @@ class WindowActions {
   }
 
   static Future<void> exitApp() async {
-    await trayManager.destroy();
-    await windowManager.destroy();
+    await _runBeforeExit();
+    try {
+      await trayManager.destroy().timeout(const Duration(seconds: 2));
+    } catch (_) {
+      // The tray icon disappears with the process anyway.
+    }
+    try {
+      await windowManager.destroy();
+    } finally {
+      Timer(const Duration(seconds: 3), _killProcess);
+    }
   }
 }
 

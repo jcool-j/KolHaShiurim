@@ -96,6 +96,9 @@ class LogService {
     return _writeQueue;
   }
 
+  /// Completes when every log line queued so far is written.
+  Future<void> flush() => _writeQueue;
+
   // פונקציות ציבוריות לכתיבת לוגים ברמות שונות
   Future<void> logInfo(String message) async {
     await _writeLog(LogLevel.info, message);

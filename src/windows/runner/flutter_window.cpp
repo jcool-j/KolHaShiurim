@@ -4,6 +4,10 @@
 
 #include "flutter/generated_plugin_registrant.h"
 
+namespace {
+constexpr UINT_PTR kCloseWatchdogTimerId = 0x4B48;
+}  // namespace
+
 FlutterWindow::FlutterWindow(const flutter::DartProject& project)
     : project_(project) {}
 
@@ -44,6 +48,12 @@ bool FlutterWindow::OnCreate() {
 }
 
 void FlutterWindow::OnDestroy() {
+  // The Dart side already saved everything before asking to close. Shutting
+  // the Flutter engine down politely can wait on isolates or native calls
+  // that never return (for example a USB drive that is slow to answer), which
+  // left the process alive for a long time. End the process right away.
+  TerminateProcess(GetCurrentProcess(), 0);
+
   if (flutter_controller_) {
     flutter_controller_ = nullptr;
   }
@@ -55,8 +65,14 @@ LRESULT
 FlutterWindow::MessageHandler(HWND hwnd, UINT const message,
                               WPARAM const wparam,
                               LPARAM const lparam) noexcept {
+  if (message == WM_CLOSE && close_watchdog_ms_ > 0) {
+    SetTimer(hwnd, kCloseWatchdogTimerId, close_watchdog_ms_, nullptr);
+  } else if (message == WM_TIMER && wparam == kCloseWatchdogTimerId) {
+    TerminateProcess(GetCurrentProcess(), 0);
+    return 0;
+  }
+
   if (flutter_controller_) {
-    std::optional<LRESULT> result =
         flutter_controller_->HandleTopLevelWindowProc(hwnd, message, wparam,
                                                       lparam);
     if (result) {

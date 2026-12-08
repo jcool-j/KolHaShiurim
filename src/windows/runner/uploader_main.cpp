@@ -75,8 +75,23 @@ void FocusExistingInstance(const wchar_t* exeName) {
 int APIENTRY wWinMain(_In_ HINSTANCE instance, _In_opt_ HINSTANCE prev,
                       _In_ wchar_t *command_line, _In_ int show_command) {
   // Prevent multiple instances of the app from running.
-  HANDLE hMutex = CreateMutex(NULL, TRUE, L"KolHaShiurim.uploader.single.instance.mutex");
-  if (hMutex != NULL && GetLastError() == ERROR_ALREADY_EXISTS) {
+  // After "restart as administrator" the old process may still be closing:
+  // wait briefly for its single-instance mutex to be released.
+  const bool relaunch =
+      wcsstr(command_line, L"--elevated-relaunch") != nullptr;
+  HANDLE hMutex = NULL;
+  bool already_running = false;
+  for (int attempt = 0; attempt < (relaunch ? 50 : 1); attempt++) {
+    hMutex = CreateMutex(NULL, TRUE, L"KolHaShiurim.uploader.single.instance.mutex");
+    DWORD error = GetLastError();
+    already_running = (hMutex == NULL && error == ERROR_ACCESS_DENIED) ||
+                      (hMutex != NULL && error == ERROR_ALREADY_EXISTS);
+    if (!already_running) break;
+    if (hMutex != NULL) CloseHandle(hMutex);
+    hMutex = NULL;
+    if (relaunch) Sleep(200);
+  }
+  if (already_running) {
     FocusExistingInstance(L"kol_hashiurim_uploader.exe");
     return EXIT_FAILURE;
   }
@@ -112,12 +127,16 @@ int APIENTRY wWinMain(_In_ HINSTANCE instance, _In_opt_ HINSTANCE prev,
     return EXIT_FAILURE;
   }
   window.SetQuitOnClose(true);
+  window.SetCloseWatchdog(10000);
 
   ::MSG msg;
   while (::GetMessage(&msg, nullptr, 0, 0)) {
     ::TranslateMessage(&msg);
     ::DispatchMessage(&msg);
   }
+
+  // Do not wait for the Flutter engine and plugins to shut down: end now.
+  TerminateProcess(GetCurrentProcess(), 0);
 
   if (hMutex != NULL) {
     ReleaseMutex(hMutex);
