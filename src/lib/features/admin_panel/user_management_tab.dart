@@ -6,12 +6,13 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:kol_hashiurim/core/database/database.dart';
 import 'package:kol_hashiurim/core/providers/providers.dart';
+import 'package:kol_hashiurim/features/admin_panel/device_management_tab.dart';
 import 'package:kol_hashiurim/features/admin_panel/widgets/user_sign_in_dialog.dart';
 import 'package:kol_hashiurim/services/log_service.dart';
 
 /// Which sign-in method a user list tab shows. Users with two-step sign-in
 /// (password and device together) appear in both lists.
-enum UserListFilter { password, device }
+enum UserListFilter { all, password, device }
 
 String signInMethodLabel(SignInMethod method) => switch (method) {
   SignInMethod.deviceOnly => 'זיהוי מכשיר בלבד',
@@ -20,11 +21,12 @@ String signInMethodLabel(SignInMethod method) => switch (method) {
 };
 
 class UserManagementTab extends ConsumerWidget {
-  const UserManagementTab({super.key, this.filter = UserListFilter.password});
+  const UserManagementTab({super.key, this.filter = UserListFilter.all});
 
   final UserListFilter filter;
 
   bool _matches(User user) => switch (filter) {
+    UserListFilter.all => true,
     UserListFilter.password => user.signInMethod != SignInMethod.deviceOnly,
     UserListFilter.device => user.signInMethod != SignInMethod.passwordOnly,
   };
@@ -104,7 +106,7 @@ class UserManagementTab extends ConsumerWidget {
                             }
                           }
                         },
-                        child: const Text('התחברות'),
+                        child: const Text('פרטי כניסה'),
                       ),
                       TextButton(
                         child: const Text('הרשאות'),
@@ -185,111 +187,182 @@ class UserManagementTab extends ConsumerWidget {
     );
     final formKey = GlobalKey<FormState>();
     final logService = ref.read(logServiceProvider);
+    final outerContext = context;
+    var method =
+        user?.signInMethod ??
+        (filter == UserListFilter.device
+            ? SignInMethod.deviceOnly
+            : SignInMethod.passwordOnly);
 
     showDialog(
       context: context,
       builder: (context) {
-        return AlertDialog(
-          title: Text(user == null ? 'הוספת משתמש חדש' : 'עריכת משתמש'),
-          content: Form(
-            key: formKey,
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                TextFormField(
-                  controller: nameController,
-                  decoration: const InputDecoration(
-                    labelText: 'שם משתמש',
-                    border: OutlineInputBorder(),
-                  ),
-                  validator: (v) => v!.isEmpty ? 'שדה חובה' : null,
-                  textAlign: TextAlign.start,
-                ),
-                const SizedBox(height: 16),
-                TextFormField(
-                  controller: additionalInfoController,
-                  decoration: const InputDecoration(
-                    labelText: 'פרטים נוספים (טלפון, שיעור, ועד וכו\')',
-                    border: OutlineInputBorder(),
-                  ),
-                  textAlign: TextAlign.start,
-                  minLines: 3,
-                  maxLines: 5,
-                ),
-              ],
-            ),
-          ),
-          actions: [
-            TextButton(
-              onPressed: () => Navigator.of(context).pop(),
-              child: const Text('ביטול'),
-            ),
-            FilledButton(
-              onPressed: () async {
-                if (formKey.currentState!.validate()) {
-                  // updateUser uses replace(), which resets absent columns
-                  // to their defaults, so edits must send every column.
-                  final companion = UsersCompanion(
-                    name: drift.Value(nameController.text),
-                    signInMethod: drift.Value(
-                      user?.signInMethod ??
-                          (filter == UserListFilter.password
-                              ? SignInMethod.passwordOnly
-                              : SignInMethod.deviceOnly),
+        return StatefulBuilder(
+          builder: (context, setDialogState) {
+            return AlertDialog(
+              title: Text(user == null ? 'הוספת משתמש חדש' : 'עריכת משתמש'),
+              content: Form(
+                key: formKey,
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    TextFormField(
+                      controller: nameController,
+                      decoration: const InputDecoration(
+                        labelText: 'שם המקליט (לזיהוי שלך, לא של התוכנה)',
+                        border: OutlineInputBorder(),
+                      ),
+                      validator: (v) => v!.isEmpty ? 'שדה חובה' : null,
+                      textAlign: TextAlign.start,
                     ),
-                    isDisabled: drift.Value(user?.isDisabled ?? false),
-                    additionalInfo: drift.Value(
-                      additionalInfoController.text.trim().isEmpty
-                          ? null
-                          : additionalInfoController.text.trim(),
+                    const SizedBox(height: 16),
+                    TextFormField(
+                      controller: additionalInfoController,
+                      decoration: const InputDecoration(
+                        labelText: 'פרטים נוספים (טלפון, שיעור, ועד וכו\')',
+                        border: OutlineInputBorder(),
+                      ),
+                      textAlign: TextAlign.start,
+                      minLines: 3,
+                      maxLines: 5,
                     ),
-                  );
-                  try {
-                    if (user == null) {
-                      final newUserId = await ref
-                          .read(databaseProvider)
-                          .insertUser(companion);
-                      logService.logUserActivity(
-                        'Admin added new user: ${nameController.text} (ID: $newUserId)',
-                      );
-                    } else {
-                      await ref
-                          .read(databaseProvider)
-                          .updateUser(
-                            companion.copyWith(id: drift.Value(user.id)),
-                          );
-                      logService.logUserActivity(
-                        'Admin updated user: ${user.name} (ID: ${user.id}) to ${nameController.text}',
-                      );
-                    }
-                    if (context.mounted) {
-                      Navigator.of(context).pop();
-                    }
-                  } catch (e, st) {
-                    logService.logError(
-                      'Failed to save user: ${nameController.text}',
-                      e,
-                      st,
-                    );
-                    if (context.mounted) {
-                      ScaffoldMessenger.of(context).showSnackBar(
-                        const SnackBar(
-                          content: Text(
-                            'שגיאה בשמירת המשתמש. פרטים נוספים ביומן.',
-                          ),
-                          backgroundColor: Colors.red,
+                    const SizedBox(height: 16),
+                    DropdownButtonFormField<SignInMethod>(
+                      initialValue: method,
+                      decoration: const InputDecoration(
+                        labelText: 'שיטת זיהוי של המקליט',
+                        border: OutlineInputBorder(),
+                      ),
+                      items: const [
+                        DropdownMenuItem(
+                          value: SignInMethod.passwordOnly,
+                          child: Text('שם משתמש וסיסמה'),
+                        ),
+                        DropdownMenuItem(
+                          value: SignInMethod.deviceOnly,
+                          child: Text('זיהוי מכשיר (התקן מחובר)'),
+                        ),
+                        DropdownMenuItem(
+                          value: SignInMethod.passwordAndDevice,
+                          child: Text('גם וגם (סיסמה והתקן)'),
+                        ),
+                      ],
+                      onChanged: (v) =>
+                          setDialogState(() => method = v ?? method),
+                    ),
+                    const SizedBox(height: 8),
+                    Text(switch (method) {
+                      SignInMethod.passwordOnly =>
+                        'לאחר השמירה תוזן שם להתחברות וסיסמה.',
+                      SignInMethod.deviceOnly =>
+                        'לאחר השמירה תתבקש לחבר את ההתקן ולאתר אותו לקבלת המספר הסידורי.',
+                      SignInMethod.passwordAndDevice =>
+                        'לאחר השמירה יוצגו גם הגדרות הסיסמה וגם איתור ההתקן.',
+                    }, style: Theme.of(context).textTheme.bodySmall),
+                  ],
+                ),
+              ),
+              actions: [
+                TextButton(
+                  onPressed: () => Navigator.of(context).pop(),
+                  child: const Text('ביטול'),
+                ),
+                FilledButton(
+                  onPressed: () async {
+                    if (formKey.currentState!.validate()) {
+                      // updateUser uses replace(), which resets absent columns
+                      // to their defaults, so edits must send every column.
+                      final companion = UsersCompanion(
+                        name: drift.Value(nameController.text),
+                        signInMethod: drift.Value(method),
+                        isDisabled: drift.Value(user?.isDisabled ?? false),
+                        additionalInfo: drift.Value(
+                          additionalInfoController.text.trim().isEmpty
+                              ? null
+                              : additionalInfoController.text.trim(),
                         ),
                       );
+                      try {
+                        if (user == null) {
+                          final newUserId = await ref
+                              .read(databaseProvider)
+                              .insertUser(companion);
+                          logService.logUserActivity(
+                            'Admin added new user: ${nameController.text} (ID: $newUserId)',
+                          );
+                          if (context.mounted) Navigator.of(context).pop();
+                          if (outerContext.mounted) {
+                            await _continueNewUserSetup(
+                              outerContext,
+                              ref,
+                              newUserId,
+                              method,
+                            );
+                          }
+                          return;
+                        } else {
+                          await ref
+                              .read(databaseProvider)
+                              .updateUser(
+                                companion.copyWith(id: drift.Value(user.id)),
+                              );
+                          logService.logUserActivity(
+                            'Admin updated user: ${user.name} (ID: ${user.id}) to ${nameController.text}',
+                          );
+                        }
+                        if (context.mounted) {
+                          Navigator.of(context).pop();
+                        }
+                      } catch (e, st) {
+                        logService.logError(
+                          'Failed to save user: ${nameController.text}',
+                          e,
+                          st,
+                        );
+                        if (context.mounted) {
+                          ScaffoldMessenger.of(context).showSnackBar(
+                            const SnackBar(
+                              content: Text(
+                                'שגיאה בשמירת המשתמש. פרטים נוספים ביומן.',
+                              ),
+                              backgroundColor: Colors.red,
+                            ),
+                          );
+                        }
+                      }
                     }
-                  }
-                }
-              },
-              child: const Text('שמירה'),
-            ),
-          ],
+                  },
+                  child: const Text('שמירה'),
+                ),
+              ],
+            );
+          },
         );
       },
     );
+  }
+
+  /// After a new user is saved: the sign-in settings and/or the device
+  /// locator open right away, so adding a user is one flow.
+  Future<void> _continueNewUserSetup(
+    BuildContext context,
+    WidgetRef ref,
+    int userId,
+    SignInMethod method,
+  ) async {
+    final db = ref.read(databaseProvider);
+    final user = (await db.getAllUsers()).firstWhere((u) => u.id == userId);
+    if (method != SignInMethod.deviceOnly && context.mounted) {
+      await showDialog<void>(
+        context: context,
+        barrierDismissible: false,
+        builder: (_) =>
+            UserSignInDialog(user: user, database: db, username: null),
+      );
+    }
+    if (method != SignInMethod.passwordOnly && context.mounted) {
+      await showAddDeviceForUser(context, userId);
+    }
   }
 
   void _showPermissionsDialog(BuildContext context, WidgetRef ref, User user) {
@@ -529,150 +602,160 @@ class _PermissionsDialogState extends ConsumerState<_PermissionsDialog> {
             : allRabbis.when(
                 data: (rabbis) => ListView(
                   shrinkWrap: true,
-                  children: rabbis.map<Widget>((rabbi) {
-                    final isSelected = _selectedRabbiIds.contains(rabbi.id);
-                    if (isSelected && _pathControllers[rabbi.id] == null) {
-                      _pathControllers[rabbi.id] = [];
-                    }
+                  children: [
+                    const _FolderExplanation(),
+                    ...rabbis.map<Widget>((rabbi) {
+                      final isSelected = _selectedRabbiIds.contains(rabbi.id);
+                      if (isSelected && _pathControllers[rabbi.id] == null) {
+                        _pathControllers[rabbi.id] = [];
+                      }
 
-                    return Column(
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        CheckboxListTile(
-                          value: isSelected,
-                          title: Text(rabbi.name),
-                          subtitle: Text(
-                            'נתיב בסיס: ${rabbi.targetPath}',
-                            textDirection: TextDirection.ltr,
-                            textAlign: TextAlign.right,
+                      return Column(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          CheckboxListTile(
+                            value: isSelected,
+                            title: Text(rabbi.name),
+                            subtitle: Text(
+                              'נתיב בסיס: ${rabbi.targetPath}',
+                              textDirection: TextDirection.ltr,
+                              textAlign: TextAlign.right,
+                            ),
+                            controlAffinity: ListTileControlAffinity.leading,
+                            onChanged: (checked) {
+                              setState(() {
+                                if (checked == true) {
+                                  _selectedRabbiIds.add(rabbi.id);
+                                  _pathControllers[rabbi.id] = [];
+                                  _logService.logInfo(
+                                    'Admin selected rabbi ${rabbi.name} for user ${widget.user.name}.',
+                                  );
+                                } else {
+                                  _selectedRabbiIds.remove(rabbi.id);
+                                  _manageFilesByRabbi.remove(rabbi.id);
+                                  _pathControllers
+                                      .remove(rabbi.id)
+                                      ?.forEach((c) => c.dispose());
+                                  _pathControllers.remove(rabbi.id);
+                                  _logService.logInfo(
+                                    'Admin deselected rabbi ${rabbi.name} for user ${widget.user.name}.',
+                                  );
+                                }
+                              });
+                            },
                           ),
-                          controlAffinity: ListTileControlAffinity.leading,
-                          onChanged: (checked) {
-                            setState(() {
-                              if (checked == true) {
-                                _selectedRabbiIds.add(rabbi.id);
-                                _pathControllers[rabbi.id] = [];
-                                _logService.logInfo(
-                                  'Admin selected rabbi ${rabbi.name} for user ${widget.user.name}.',
-                                );
-                              } else {
-                                _selectedRabbiIds.remove(rabbi.id);
-                                _manageFilesByRabbi.remove(rabbi.id);
-                                _pathControllers
-                                    .remove(rabbi.id)
-                                    ?.forEach((c) => c.dispose());
-                                _pathControllers.remove(rabbi.id);
-                                _logService.logInfo(
-                                  'Admin deselected rabbi ${rabbi.name} for user ${widget.user.name}.',
-                                );
-                              }
-                            });
-                          },
-                        ),
-                        if (isSelected)
-                          Padding(
-                            padding: const EdgeInsets.fromLTRB(16.0, 0, 16.0, 0),
-                            child: SwitchListTile(
-                              value: _manageFilesByRabbi[rabbi.id] ?? false,
-                              title: const Text('ניהול מלא של קבצים'),
-                              subtitle: const Text(
-                                'כבוי: העלאה בלבד. מופעל: גם מחיקה, שינוי שם וסידור התיקייה.',
+                          if (isSelected)
+                            Padding(
+                              padding: const EdgeInsets.fromLTRB(
+                                16.0,
+                                0,
+                                16.0,
+                                0,
                               ),
-                              onChanged: (value) {
-                                setState(() {
-                                  _manageFilesByRabbi[rabbi.id] = value;
-                                });
-                                _logService.logInfo(
-                                  'Admin set manage-files for rabbi ${rabbi.name} (user ${widget.user.name}) to: $value.',
-                                );
-                              },
+                              child: SwitchListTile(
+                                value: _manageFilesByRabbi[rabbi.id] ?? false,
+                                title: const Text('ניהול מלא של קבצים'),
+                                subtitle: const Text(
+                                  'כבוי: העלאה בלבד. מופעל: גם מחיקה, שינוי שם וסידור התיקייה.',
+                                ),
+                                onChanged: (value) {
+                                  setState(() {
+                                    _manageFilesByRabbi[rabbi.id] = value;
+                                  });
+                                  _logService.logInfo(
+                                    'Admin set manage-files for rabbi ${rabbi.name} (user ${widget.user.name}) to: $value.',
+                                  );
+                                },
+                              ),
                             ),
-                          ),
-                        if (isSelected)
-                          Padding(
-                            padding: const EdgeInsets.fromLTRB(
-                              16.0,
-                              0,
-                              16.0,
-                              8.0,
-                            ),
-                            child: Column(
-                              crossAxisAlignment: CrossAxisAlignment.start,
-                              children: [
-                                if (_pathControllers[rabbi.id]!.isEmpty)
-                                  const Padding(
-                                    padding: EdgeInsets.symmetric(
-                                      vertical: 8.0,
-                                    ),
-                                    child: Text(
-                                      'למשתמש תהיה גישה לכל תיקיית הבסיס של הרב.',
-                                      style: TextStyle(
-                                        fontStyle: FontStyle.italic,
+                          if (isSelected)
+                            Padding(
+                              padding: const EdgeInsets.fromLTRB(
+                                16.0,
+                                0,
+                                16.0,
+                                8.0,
+                              ),
+                              child: Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: [
+                                  if (_pathControllers[rabbi.id]!.isEmpty)
+                                    const Padding(
+                                      padding: EdgeInsets.symmetric(
+                                        vertical: 8.0,
+                                      ),
+                                      child: Text(
+                                        'למשתמש תהיה גישה לכל תיקיית הבסיס של הרב.',
+                                        style: TextStyle(
+                                          fontStyle: FontStyle.italic,
+                                        ),
                                       ),
                                     ),
-                                  ),
-                                ..._pathControllers[rabbi.id]!
-                                    .asMap()
-                                    .entries
-                                    .map((entry) {
-                                      int idx = entry.key;
-                                      TextEditingController controller =
-                                          entry.value;
-                                      return Padding(
-                                        padding: const EdgeInsets.symmetric(
-                                          vertical: 4.0,
-                                        ),
-                                        child: TextFormField(
-                                          controller: controller,
-                                          decoration: InputDecoration(
-                                            labelText: 'נתיב משנה ${idx + 1}',
-                                            hintText: 'לדוגמה: תשפ״ד/שיעורים',
-                                            border: const OutlineInputBorder(),
-                                            suffixIcon: Row(
-                                              mainAxisSize: MainAxisSize.min,
-                                              children: [
-                                                IconButton(
-                                                  icon: const Icon(
-                                                    Icons.folder_open,
-                                                  ),
-                                                  onPressed: () =>
-                                                      _pickSpecificPath(
-                                                        rabbi,
-                                                        idx,
-                                                      ),
-                                                  tooltip:
-                                                      'בחר תיקיה מתוך תיקיית הרב',
-                                                ),
-                                                IconButton(
-                                                  icon: const Icon(
-                                                    Icons.delete_outline,
-                                                  ),
-                                                  onPressed: () =>
-                                                      _removePathController(
-                                                        rabbi.id,
-                                                        idx,
-                                                      ),
-                                                ),
-                                              ],
-                                            ),
+                                  ..._pathControllers[rabbi.id]!
+                                      .asMap()
+                                      .entries
+                                      .map((entry) {
+                                        int idx = entry.key;
+                                        TextEditingController controller =
+                                            entry.value;
+                                        return Padding(
+                                          padding: const EdgeInsets.symmetric(
+                                            vertical: 4.0,
                                           ),
-                                          textAlign: TextAlign.start,
-                                          textDirection: TextDirection.ltr,
-                                        ),
-                                      );
-                                    }),
-                                const SizedBox(height: 8),
-                                OutlinedButton.icon(
-                                  onPressed: () => _addPathController(rabbi.id),
-                                  icon: const Icon(Icons.add),
-                                  label: const Text('הוסף הגבלת תיקיה'),
-                                ),
-                              ],
+                                          child: TextFormField(
+                                            controller: controller,
+                                            decoration: InputDecoration(
+                                              labelText: 'נתיב משנה ${idx + 1}',
+                                              hintText: 'לדוגמה: תשפ״ד/שיעורים',
+                                              border:
+                                                  const OutlineInputBorder(),
+                                              suffixIcon: Row(
+                                                mainAxisSize: MainAxisSize.min,
+                                                children: [
+                                                  IconButton(
+                                                    icon: const Icon(
+                                                      Icons.folder_open,
+                                                    ),
+                                                    onPressed: () =>
+                                                        _pickSpecificPath(
+                                                          rabbi,
+                                                          idx,
+                                                        ),
+                                                    tooltip:
+                                                        'בחר תיקיה מתוך תיקיית הרב',
+                                                  ),
+                                                  IconButton(
+                                                    icon: const Icon(
+                                                      Icons.delete_outline,
+                                                    ),
+                                                    onPressed: () =>
+                                                        _removePathController(
+                                                          rabbi.id,
+                                                          idx,
+                                                        ),
+                                                  ),
+                                                ],
+                                              ),
+                                            ),
+                                            textAlign: TextAlign.start,
+                                            textDirection: TextDirection.ltr,
+                                          ),
+                                        );
+                                      }),
+                                  const SizedBox(height: 8),
+                                  OutlinedButton.icon(
+                                    onPressed: () =>
+                                        _addPathController(rabbi.id),
+                                    icon: const Icon(Icons.add),
+                                    label: const Text('הוסף הגבלת תיקיה'),
+                                  ),
+                                ],
+                              ),
                             ),
-                          ),
-                      ],
-                    );
-                  }).toList(),
+                        ],
+                      );
+                    }),
+                  ],
                 ),
                 loading: () => const Center(child: CircularProgressIndicator()),
                 error: (e, st) {
@@ -739,6 +822,32 @@ class _PermissionsDialogState extends ConsumerState<_PermissionsDialog> {
           child: const Text('שמור'),
         ),
       ],
+    );
+  }
+}
+
+/// Short explanation of how rabbi folders and per-user access fit together.
+class _FolderExplanation extends StatelessWidget {
+  const _FolderExplanation();
+
+  @override
+  Widget build(BuildContext context) {
+    return Card(
+      color: Theme.of(context).colorScheme.surfaceContainerHighest,
+      child: const ExpansionTile(
+        leading: Icon(Icons.info_outline),
+        title: Text('איך עובדות התיקיות וההרשאות?'),
+        childrenPadding: EdgeInsets.fromLTRB(16, 0, 16, 12),
+        children: [
+          Text(
+            'בהגדרת הרב קובעים את התיקיה הראשית של אותו רב. כאן, אצל '
+            'המשתמש, בוחרים לאילו רבנים יש גישה. אפשר לתת גישה לכל התיקיה '
+            'של הרב, או להגביל לתיקיות משנה מסוימות בלבד (למשל רק "שיעור '
+            'יומי"), ואז המשתמש יוכל להעלות רק אליהן. לכל רב אפשר גם לבחור '
+            'אם המשתמש יקבל ניהול מלא של קבצים (כולל מחיקה) או העלאה בלבד.',
+          ),
+        ],
+      ),
     );
   }
 }

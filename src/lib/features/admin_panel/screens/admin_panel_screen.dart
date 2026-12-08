@@ -16,8 +16,10 @@ class AdminPanelScreen extends ConsumerWidget {
   Widget build(BuildContext context, WidgetRef ref) {
     // #11: when an admin password is set, the panel stays behind a lock
     // screen until the admin unlocks this session.
-    final verifier =
-        ref.watch(appSettingsProvider).valueOrNull?.adminPasswordVerifier;
+    final verifier = ref
+        .watch(appSettingsProvider)
+        .valueOrNull
+        ?.adminPasswordVerifier;
     final locked = verifier != null && !ref.watch(adminUnlockedProvider);
     if (locked) {
       return const Directionality(
@@ -26,13 +28,12 @@ class AdminPanelScreen extends ConsumerWidget {
       );
     }
     return DefaultTabController(
-      length: 6,
+      length: 5,
       child: Scaffold(
         appBar: AppBar(
           bottom: const TabBar(
             tabs: [
-              Tab(icon: Icon(Icons.password_outlined), text: 'שם וסיסמה'),
-              Tab(icon: Icon(Icons.usb_outlined), text: 'זיהוי מכשיר'),
+              Tab(icon: Icon(Icons.people_outline), text: 'משתמשים'),
               Tab(icon: Icon(Icons.inbox_outlined), text: 'חדר המתנה'),
               Tab(icon: Icon(Icons.mic_external_on_outlined), text: 'רבנים'),
               Tab(icon: Icon(Icons.settings_outlined), text: 'הגדרות'),
@@ -43,8 +44,7 @@ class AdminPanelScreen extends ConsumerWidget {
         body: const TabBarView(
           physics: NeverScrollableScrollPhysics(),
           children: [
-            UserManagementTab(filter: UserListFilter.password),
-            _DeviceMethodTab(),
+            _UsersTab(),
             _WaitingRoomTab(),
             RabbiManagementTab(),
             SettingsTab(),
@@ -56,33 +56,54 @@ class AdminPanelScreen extends ConsumerWidget {
   }
 }
 
-/// Device sign-in: the users of this method and their serial numbers.
-class _DeviceMethodTab extends StatelessWidget {
-  const _DeviceMethodTab();
+/// All recorders in one list. Serial numbers of devices are reachable from
+/// the button on top.
+class _UsersTab extends StatelessWidget {
+  const _UsersTab();
 
   @override
   Widget build(BuildContext context) {
-    return const DefaultTabController(
-      length: 2,
-      child: Column(
-        children: [
-          TabBar(
-            tabs: [
-              Tab(text: 'משתמשים'),
-              Tab(text: 'מספרים סידוריים'),
-            ],
-          ),
-          Expanded(
-            child: TabBarView(
-              physics: NeverScrollableScrollPhysics(),
-              children: [
-                UserManagementTab(filter: UserListFilter.device),
-                DeviceManagementTab(),
-              ],
+    return Column(
+      children: [
+        Align(
+          alignment: AlignmentDirectional.centerStart,
+          child: Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+            child: TextButton.icon(
+              icon: const Icon(Icons.usb_outlined),
+              label: const Text('מספרים סידוריים של התקנים'),
+              onPressed: () => showDialog<void>(
+                context: context,
+                builder: (_) => const Dialog.fullscreen(
+                  child: Directionality(
+                    textDirection: TextDirection.rtl,
+                    child: _DevicesFullScreen(),
+                  ),
+                ),
+              ),
             ),
           ),
-        ],
+        ),
+        const Expanded(child: UserManagementTab()),
+      ],
+    );
+  }
+}
+
+class _DevicesFullScreen extends StatelessWidget {
+  const _DevicesFullScreen();
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      appBar: AppBar(
+        title: const Text('מספרים סידוריים של התקנים'),
+        leading: IconButton(
+          icon: const Icon(Icons.close),
+          onPressed: () => Navigator.of(context).pop(),
+        ),
       ),
+      body: const DeviceManagementTab(),
     );
   }
 }

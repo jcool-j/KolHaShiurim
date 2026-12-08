@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:kol_hashiurim/core/database/database.dart';
 import 'package:kol_hashiurim/core/providers/providers.dart';
+
 class RabbiManagementTab extends ConsumerWidget {
   const RabbiManagementTab({super.key});
   @override
@@ -22,9 +23,22 @@ class RabbiManagementTab extends ConsumerWidget {
       body: rabbisAsync.when(
         data: (rabbis) => ListView.builder(
           padding: const EdgeInsets.fromLTRB(8, 8, 8, 88),
-          itemCount: rabbis.length,
+          itemCount: rabbis.length + 1,
           itemBuilder: (context, index) {
-            final rabbi = rabbis[index];
+            if (index == 0) {
+              return const Card(
+                child: Padding(
+                  padding: EdgeInsets.all(12),
+                  child: Text(
+                    'כאן מגדירים את התיקיה הראשית של כל רב. בלשונית "משתמשים", '
+                    'בהרשאות של כל משתמש, אפשר לתת גישה לכל התיקיה של הרב או '
+                    'להגביל לתיקיות משנה מסוימות, ולבחור אם יוכל גם למחוק '
+                    'ולנהל קבצים או רק להעלות.',
+                  ),
+                ),
+              );
+            }
+            final rabbi = rabbis[index - 1];
             return Card(
               margin: const EdgeInsets.symmetric(vertical: 4),
               child: ListTile(
@@ -91,6 +105,7 @@ class RabbiManagementTab extends ConsumerWidget {
       ),
     );
   }
+
   void _showRabbiDialog(BuildContext context, WidgetRef ref, {Rabbi? rabbi}) {
     final nameController = TextEditingController(text: rabbi?.name);
     final pathController = TextEditingController(text: rabbi?.targetPath);
@@ -211,6 +226,7 @@ class RabbiManagementTab extends ConsumerWidget {
       ),
     );
   }
+
   void _showDeleteConfirmation(
     BuildContext context,
     String itemType,
