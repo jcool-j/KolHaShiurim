@@ -14,7 +14,6 @@ import 'package:window_manager/window_manager.dart';
 
 void main(List<String> args) async {
   WidgetsFlutterBinding.ensureInitialized();
-  await windowManager.ensureInitialized();
 
   // Removed CoInitializeEx call to prevent RPC_E_CHANGED_MODE error.
   // Flutter and window_manager already initialize COM on the main thread.
@@ -32,75 +31,103 @@ void main(List<String> args) async {
   );
   final logService = container.read(logServiceProvider);
   await logService.init();
-  logService.logInfo('Logger initialized in main.');
+  try {
+    FlutterError.onError = (details) {
+      FlutterError.presentError(details);
+      logService.logError(
+        'Flutter framework error.',
+        details.exception,
+        details.stack,
+      );
+    };
+    final dispatcher = WidgetsBinding.instance.platformDispatcher;
+    dispatcher.onError = (error, stack) {
+      logService.logError('Unhandled asynchronous error.', error, stack);
+      return true;
+    };
+    await logService.logInfo('Logger initialized in main.');
+    await windowManager.ensureInitialized();
 
-  final bool startSilently = args.contains('--silent') || args.contains('-s');
-  logService.logInfo('startSilently = $startSilently');
-  logService.logInfo('Process args: $args');
+    final bool startSilently = args.contains('--silent') || args.contains('-s');
+    logService.logInfo('startSilently = $startSilently');
+    logService.logInfo('Process args: $args');
 
-  // A distinct title per program, so the window lookup by title in
-  // WindowActions never matches the other program's window.
-  final windowOptions = WindowOptions(
-    size: const Size(1280, 720),
-    center: true,
-    title: isUploader ? 'קול השיעורים - העלאה' : 'קול השיעורים',
-  );
+    // A distinct title per program, so the window lookup by title in
+    // WindowActions never matches the other program's window.
+    final windowOptions = WindowOptions(
+      size: const Size(1280, 720),
+      center: true,
+      title: isUploader ? 'קול השיעורים - העלאה' : 'קול השיעורים',
+    );
 
-  if (isUploader) {
-    // Uploader program: no tray, no hidden start. The window opens on the
-    // scan screen, which looks for an authorized device.
-    await windowManager.waitUntilReadyToShow(windowOptions, () async {});
-  } else {
-    await windowManager.waitUntilReadyToShow(windowOptions, () async {
-      try {
-        if (startSilently) {
-          logService.logInfo(
-            'Application starting silently: keeping window hidden.',
-          );
-          await windowManager.hide();
-        } else {
-          logService.logInfo('Application starting normally: showing window.');
-          await windowManager.show();
-          await windowManager.focus();
-          container.read(authStateProvider.notifier).loginAsAdmin();
+    if (isUploader) {
+      // Uploader program: no tray, no hidden start. The window opens on the
+      // scan screen, which looks for an authorized device.
+      await windowManager.waitUntilReadyToShow(windowOptions, () async {});
+    } else {
+      await windowManager.waitUntilReadyToShow(windowOptions, () async {
+        try {
+          if (startSilently) {
+            logService.logInfo(
+              'Application starting silently: keeping window hidden.',
+            );
+            await windowManager.hide();
+          } else {
+            logService.logInfo(
+              'Application starting normally: showing window.',
+            );
+            await windowManager.show();
+            await windowManager.focus();
+            container.read(authStateProvider.notifier).loginAsAdmin();
+          }
+        } catch (e, st) {
+          logService.logError('Error while handling readyToShow: $e\n$st');
         }
-      } catch (e, st) {
-        logService.logError('Error while handling readyToShow: $e\n$st');
-      }
-    });
-  }
+      });
+    }
 
-  WindowActions.isUploader = isUploader;
-  await WindowActions.init();
-  WindowActions.onBeforeExit = () async {
-    await logService.logInfo('Application exiting.');
-    await logService.flush();
-  };
-  WindowActions.onWindowCloseCallback = () {
-    logService.logUserActivity('Application window closed, logging out.');
-    container.read(authStateProvider.notifier).logout();
-  };
+    WindowActions.isUploader = isUploader;
+    await WindowActions.init();
+    WindowActions.onBeforeExit = () async {
+      await logService.logInfo('Application exiting.');
+      await logService.flush();
+    };
+    WindowActions.onWindowCloseCallback = () {
+      logService.logUserActivity('Application window closed, logging out.');
+      container.read(authStateProvider.notifier).logout();
+    };
 
-  if (!isUploader) {
-    await TrayInitializer(container).init();
-  }
+    if (!isUploader) {
+      await TrayInitializer(container).init();
+    }
 
-  final router = container.read(routerProvider);
-  WindowActions.router = router;
-  if (isUploader) {
-    await WindowActions.showScanScreen();
-  }
+    final router = container.read(routerProvider);
+    WindowActions.router = router;
+    if (isUploader) {
+      await WindowActions.showScanScreen();
+    }
 
-  await container.read(databaseProvider).getAppSettings();
-  logService.logInfo('App settings loaded.');
+    await container.read(databaseProvider).getAppSettings();
+    logService.logInfo('App settings loaded.');
 
-  runApp(UncontrolledProviderScope(container: container, child: const MyApp()));
+    runApp(
+      UncontrolledProviderScope(container: container, child: const MyApp()),
+    );
 
-  if (!isUploader && !startSilently) {
-    // Serial changes need administrator rights: ask once, up front.
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      askForAdminIfNeeded(router.routerDelegate.navigatorKey.currentContext);
+      final mode = isUploader ? 'uploader' : 'manager';
+      logService.logInfo('Startup ready: $mode');
     });
+
+    if (!isUploader && !startSilently) {
+      // Serial changes need administrator rights: ask once, up front.
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        askForAdminIfNeeded(router.routerDelegate.navigatorKey.currentContext);
+      });
+    }
+  } catch (error, stack) {
+    await logService.logError('Startup failed.', error, stack);
+    rethrow;
   }
 }
 
