@@ -164,4 +164,3 @@ git push origin v0.3.0
 *   **אתר:** [nhlocal.github.io](https://nhlocal.github.io)
 *   **ליצירת קשר:** [nh.local11@gmail.com](mailto:nh.local11@gmail.com)
 *   **חסות:** [בחסות אלף בוט](https://alef-bot.top), טלפון 0774632641
-*   
