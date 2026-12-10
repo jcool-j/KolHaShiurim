@@ -136,15 +136,7 @@ class WindowActions {
       // Ignore: the window is being closed anyway.
     }
     await _runBeforeExit();
-    try {
-      await windowManager.setPreventClose(false);
-      await windowManager.destroy();
-    } catch (_) {
-      _killProcess();
-    }
-    // Backstop: the native runner ends the process when the window is gone.
-    // If that did not happen, end it here instead of waiting on shutdown.
-    Timer(const Duration(seconds: 3), _killProcess);
+    await _endProcess();
   }
 
   static Future<void> _runBeforeExit() async {
@@ -155,12 +147,20 @@ class WindowActions {
     }
   }
 
-  /// Ends the process at once, without waiting for isolates or plugins.
-  static void _killProcess() {
+  // Only explicit exit paths reach here, after their bounded cleanup. The
+  // Windows engine can block in window destruction, so exit before asking it
+  // to tear down. Never do this from the native lifecycle's OnDestroy hook.
+  static Future<void> _endProcess() async {
     if (Platform.isWindows) {
       win32.TerminateProcess(win32.GetCurrentProcess(), 0);
+      exit(0); // Fallback if the native call returns without ending us.
     }
-    exit(0);
+    try {
+      await windowManager.setPreventClose(false);
+      await windowManager.destroy().timeout(const Duration(seconds: 3));
+    } finally {
+      exit(0);
+    }
   }
 
   static Future<void> showAdminPanel() async {
@@ -202,11 +202,7 @@ class WindowActions {
     } catch (_) {
       // The tray icon disappears with the process anyway.
     }
-    try {
-      await windowManager.destroy();
-    } finally {
-      Timer(const Duration(seconds: 3), _killProcess);
-    }
+    await _endProcess();
   }
 }
 

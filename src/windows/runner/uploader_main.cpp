@@ -130,13 +130,11 @@ int APIENTRY wWinMain(_In_ HINSTANCE instance, _In_opt_ HINSTANCE prev,
   window.SetCloseWatchdog(10000);
 
   ::MSG msg;
-  while (::GetMessage(&msg, nullptr, 0, 0)) {
+  BOOL message_status;
+  while ((message_status = ::GetMessage(&msg, nullptr, 0, 0)) > 0) {
     ::TranslateMessage(&msg);
     ::DispatchMessage(&msg);
   }
-
-  // Do not wait for the Flutter engine and plugins to shut down: end now.
-  TerminateProcess(GetCurrentProcess(), 0);
 
   if (hMutex != NULL) {
     ReleaseMutex(hMutex);
@@ -144,5 +142,5 @@ int APIENTRY wWinMain(_In_ HINSTANCE instance, _In_opt_ HINSTANCE prev,
   }
 
   ::CoUninitialize();
-  return EXIT_SUCCESS;
+  return message_status == -1 ? EXIT_FAILURE : static_cast<int>(msg.wParam);
 }

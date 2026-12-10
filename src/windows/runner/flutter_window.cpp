@@ -48,15 +48,9 @@ bool FlutterWindow::OnCreate() {
 }
 
 void FlutterWindow::OnDestroy() {
-  // The Dart side already saved everything before asking to close. Shutting
-  // the Flutter engine down politely can wait on isolates or native calls
-  // that never return (for example a USB drive that is slow to answer), which
-  // left the process alive for a long time. End the process right away.
-  TerminateProcess(GetCurrentProcess(), 0);
-
-  if (flutter_controller_) {
-    flutter_controller_ = nullptr;
-  }
+  // Win32Window::Create() calls Destroy() before creating the HWND, so this
+  // hook must remain safe during startup as well as actual window teardown.
+  flutter_controller_.reset();
 
   Win32Window::OnDestroy();
 }
@@ -83,7 +77,9 @@ FlutterWindow::MessageHandler(HWND hwnd, UINT const message,
 
   switch (message) {
     case WM_FONTCHANGE:
-      flutter_controller_->engine()->ReloadSystemFonts();
+      if (flutter_controller_ && flutter_controller_->engine()) {
+        flutter_controller_->engine()->ReloadSystemFonts();
+      }
       break;
   }
 
