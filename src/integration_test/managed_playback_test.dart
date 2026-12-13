@@ -63,153 +63,198 @@ void main() {
     ].map((name) => File(p.join(root, restricted, name))).toList();
     final originals = files.map((file) => file.readAsBytesSync()).toList();
     final database = AppDatabase.forTesting(NativeDatabase.memory());
-    final userId = await database.insertUser(
-      UsersCompanion.insert(name: 'Fixture'),
-    );
-    final rabbiId = await database.insertRabbi(
-      RabbisCompanion.insert(name: 'Fixture', targetPath: root),
-    );
-    final fixtureUser = User(
-      id: userId,
-      name: 'Fixture',
-      signInMethod: SignInMethod.passwordOnly,
-      isDisabled: false,
-    );
-    Future<void> grant(bool canManage) => database.setPermissionsForUser(
-      userId,
-      {
-        rabbiId: [restricted],
-      },
-      manageFilesByRabbi: {rabbiId: canManage},
-    );
-    await grant(true);
-    final roots = manageableRootsFor(
-      await database.currentUploadPermissions(userId),
-    );
-    expect(roots.single.relativePath, restricted);
-    final log = _FixtureLog();
-    final container = ProviderContainer(
-      overrides: [
-        databaseProvider.overrideWithValue(database),
-        authStateProvider.overrideWith((ref) => _FixtureAuth(ref, fixtureUser)),
-        logServiceProvider.overrideWithValue(log),
-      ],
-    );
-    addTearDown(() async {
-      container.dispose();
-      await database.close();
-    });
-    await windowManager.ensureInitialized();
-    await windowManager.show();
-    final play = find.byTooltip('נגן');
-    final pause = find.byTooltip('השהה');
-    final slider = find.byType(Slider);
-    final loading = find.text('טוען את קובץ השמע…');
-    final error = find.text('לא ניתן לנגן את הקובץ');
-    bool visible(Finder finder) => finder.evaluate().isNotEmpty;
-    double position() => tester.widget<Slider>(slider).value;
-    Future<void> loaded() => _until(tester, () {
-      if (visible(error)) fail('Playback failed: ${log.failures}');
-      return visible(play) &&
-          visible(slider) &&
-          tester.widget<Slider>(slider).max > 20000;
-    }, 'controls and duration from native decoder');
-    Future<void> open(String name) async {
-      final earphones = find.descendant(
-        of: find.widgetWithText(ListTile, name),
-        matching: find.byTooltip('האזנה לשיעור'),
-      );
-      await _until(tester, () => visible(earphones), 'listed file: $name');
-      await tester.tap(earphones);
-      await tester.pump();
+    ProviderContainer? providers;
+    Object? firstFailure;
+    StackTrace? firstStack;
+    void recordFailure(Object error, StackTrace stack) {
+      if (firstFailure == null) {
+        firstFailure = error;
+        firstStack = stack;
+      } else {
+        debugPrint('Additional managed playback failure: $error\n$stack');
+      }
     }
 
-    await tester.pumpWidget(
-      UncontrolledProviderScope(
-        container: container,
-        child: MaterialApp(home: FileManagerScreen(roots: roots)),
-      ),
-    );
-    for (final name in [mp3Name, wavName]) {
-      await open(name);
+    try {
+      final userId = await database.insertUser(
+        UsersCompanion.insert(name: 'Fixture'),
+      );
+      final rabbiId = await database.insertRabbi(
+        RabbisCompanion.insert(name: 'Fixture', targetPath: root),
+      );
+      final fixtureUser = User(
+        id: userId,
+        name: 'Fixture',
+        signInMethod: SignInMethod.passwordOnly,
+        isDisabled: false,
+      );
+      Future<void> grant(bool canManage) => database.setPermissionsForUser(
+        userId,
+        {
+          rabbiId: [restricted],
+        },
+        manageFilesByRabbi: {rabbiId: canManage},
+      );
+      await grant(true);
+      final roots = manageableRootsFor(
+        await database.currentUploadPermissions(userId),
+      );
+      expect(roots.single.relativePath, restricted);
+      final log = _FixtureLog();
+      final container = providers = ProviderContainer(
+        overrides: [
+          databaseProvider.overrideWithValue(database),
+          authStateProvider.overrideWith(
+            (ref) => _FixtureAuth(ref, fixtureUser),
+          ),
+          logServiceProvider.overrideWithValue(log),
+        ],
+      );
+      await windowManager.ensureInitialized();
+      await windowManager.show();
+      final play = find.byTooltip('נגן');
+      final pause = find.byTooltip('השהה');
+      final slider = find.byType(Slider);
+      final loading = find.text('טוען את קובץ השמע…');
+      final error = find.text('לא ניתן לנגן את הקובץ');
+      bool visible(Finder finder) => finder.evaluate().isNotEmpty;
+      double position() => tester.widget<Slider>(slider).value;
+      Future<void> loaded() => _until(tester, () {
+        if (visible(error)) fail('Playback failed: ${log.failures}');
+        return visible(play) &&
+            visible(slider) &&
+            tester.widget<Slider>(slider).max > 20000;
+      }, 'controls and duration from native decoder');
+      Future<void> open(String name) async {
+        final earphones = find.descendant(
+          of: find.widgetWithText(ListTile, name),
+          matching: find.byTooltip('האזנה לשיעור'),
+        );
+        await _until(tester, () => visible(earphones), 'listed file: $name');
+        await tester.tap(earphones);
+        await tester.pump();
+      }
+
+      await tester.pumpWidget(
+        UncontrolledProviderScope(
+          container: container,
+          child: MaterialApp(home: FileManagerScreen(roots: roots)),
+        ),
+      );
+      for (final name in [mp3Name, wavName]) {
+        await open(name);
+        await loaded();
+        expect(find.text('Outside.mp3'), findsNothing);
+        await tester.tap(find.text('1.0x'));
+        await tester.pumpAndSettle();
+        await tester.tap(find.text('1.5x'));
+        await _until(tester, () => visible(find.text('1.5x')), 'speed changed');
+        await tester.tap(play);
+        await _until(
+          tester,
+          () => visible(pause) && position() > 300,
+          'native playback advances',
+        );
+        await tester.tap(pause);
+        await _until(tester, () => visible(play), 'playback paused');
+        final paused = position();
+        expect(
+          paused,
+          greaterThan(100),
+          reason: 'decoder position after pause',
+        );
+        await tester.tap(find.byTooltip('קדימה 10 שניות'));
+        await _until(tester, () => position() > paused + 9000, 'seek forward');
+        await tester.tap(find.byTooltip('אחורה 10 שניות'));
+        await _until(
+          tester,
+          () => (position() - paused).abs() < 1000,
+          'seek back',
+        );
+        await tester.tap(find.byTooltip('עצור'));
+        await _until(tester, () => position() < 100, 'stop returns to start');
+        await tester.tap(find.byTooltip('סגירת האזנה'));
+        await _until(tester, () => !visible(slider), 'preview closed');
+      }
+      await open(brokenName);
+      await _until(
+        tester,
+        () => visible(error),
+        'invalid audio reaches an error before the 15 second watchdog',
+      );
+      expect(loading, findsNothing);
+      expect(log.failures.single, contains('decoder error'));
+      await open(mp3Name);
       await loaded();
-      expect(find.text('Outside.mp3'), findsNothing);
-      await tester.tap(find.text('1.0x'));
-      await tester.pumpAndSettle();
-      await tester.tap(find.text('1.5x'));
-      await _until(tester, () => visible(find.text('1.5x')), 'speed changed');
       await tester.tap(play);
       await _until(
         tester,
         () => visible(pause) && position() > 300,
-        'native playback advances',
+        'playback before grant loss',
       );
-      await tester.tap(pause);
-      await _until(tester, () => visible(play), 'playback paused');
-      final paused = position();
-      expect(paused, greaterThan(100), reason: 'decoder position after pause');
-      await tester.tap(find.byTooltip('קדימה 10 שניות'));
-      await _until(tester, () => position() > paused + 9000, 'seek forward');
-      await tester.tap(find.byTooltip('אחורה 10 שניות'));
+      await grant(false);
       await _until(
         tester,
-        () => (position() - paused).abs() < 1000,
-        'seek back',
+        () => !visible(slider),
+        'preview removed when the grant is revoked',
       );
-      await tester.tap(find.byTooltip('עצור'));
-      await _until(tester, () => position() < 100, 'stop returns to start');
-      await tester.tap(find.byTooltip('סגירת האזנה'));
-      await _until(tester, () => !visible(slider), 'preview closed');
-    }
-    await open(brokenName);
-    await _until(
-      tester,
-      () => visible(error),
-      'invalid audio reaches an error before the 15 second watchdog',
-    );
-    expect(loading, findsNothing);
-    expect(log.failures.single, contains('decoder error'));
-    await open(mp3Name);
-    await loaded();
-    await tester.tap(play);
-    await _until(
-      tester,
-      () => visible(pause) && position() > 300,
-      'playback before grant loss',
-    );
-    await grant(false);
-    await _until(
-      tester,
-      () => !visible(slider),
-      'preview removed when the grant is revoked',
-    );
-    // The wizard uses the same native adapter; its WAV setup and controls must
-    // still work. It uses a separate synthetic source (not the managed WAV).
-    await tester.pumpWidget(
-      MaterialApp(
-        home: Scaffold(
-          body: PreviewPlayer(file: File(p.join(root, 'Wizard.wav'))),
+      // The wizard uses the same native adapter; its WAV setup and controls must
+      // still work. It uses a separate synthetic source (not the managed WAV).
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: PreviewPlayer(file: File(p.join(root, 'Wizard.wav'))),
+          ),
         ),
-      ),
-    );
-    await loaded();
-    await tester.tap(play);
-    await _until(
-      tester,
-      () => visible(pause) && position() > 300,
-      'wizard playback advances',
-    );
-    await tester.pumpWidget(const SizedBox.shrink());
-    await tester.pump();
-    // The source bytes and the contents of the managed folder are unchanged.
-    for (var index = 0; index < files.length; index++) {
-      expect(files[index].readAsBytesSync(), originals[index]);
+      );
+      await loaded();
+      await tester.tap(play);
+      await _until(
+        tester,
+        () => visible(pause) && position() > 300,
+        'wizard playback advances',
+      );
+      // The source bytes and the contents of the managed folder are unchanged.
+      for (var index = 0; index < files.length; index++) {
+        expect(files[index].readAsBytesSync(), originals[index]);
+      }
+      expect(
+        Directory(
+          p.join(root, restricted),
+        ).listSync().map((entry) => p.basename(entry.path)),
+        unorderedEquals([mp3Name, wavName, brokenName]),
+      );
+    } catch (error, stack) {
+      recordFailure(error, stack);
+    } finally {
+      // Flutter may keep the failed test's tree mounted. Always unmount it
+      // before disposing the externally owned provider container and DB.
+      final frameworkError = tester.takeException();
+      if (frameworkError != null) {
+        recordFailure(frameworkError, StackTrace.current);
+      }
+      try {
+        await tester.pumpWidget(const SizedBox.shrink());
+      } catch (error, stack) {
+        recordFailure(error, stack);
+      }
+      final unmountError = tester.takeException();
+      if (unmountError != null) {
+        recordFailure(unmountError, StackTrace.current);
+      }
+      try {
+        providers?.dispose();
+      } catch (error, stack) {
+        recordFailure(error, stack);
+      }
+      try {
+        await database.close();
+      } catch (error, stack) {
+        recordFailure(error, stack);
+      }
     }
-    expect(
-      Directory(
-        p.join(root, restricted),
-      ).listSync().map((entry) => p.basename(entry.path)),
-      unorderedEquals([mp3Name, wavName, brokenName]),
-    );
+    if (firstFailure != null) {
+      Error.throwWithStackTrace(firstFailure!, firstStack!);
+    }
   });
 }
