@@ -7,6 +7,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:kol_hashiurim/core/database/database.dart';
 import 'package:kol_hashiurim/core/providers/providers.dart';
+import 'package:kol_hashiurim/features/admin_panel/widgets/manager_reset_dialog.dart';
 import 'package:kol_hashiurim/services/password_verifier.dart';
 import 'package:kol_hashiurim/utils/safe_subfolder.dart';
 
@@ -621,6 +622,9 @@ class SettingsTab extends ConsumerWidget {
                           ),
                         ),
                         onTap: () => _restoreSettings(context, ref),
+                      ),
+                      ManagerResetTile(
+                        verifier: settings.adminPasswordVerifier,
                       ),
                     ],
                   ),
