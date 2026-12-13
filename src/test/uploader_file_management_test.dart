@@ -374,6 +374,30 @@ void main() {
     await expectDisposed(audio.latestPlayerId!);
     audio.failLoad = false;
 
+    audio.failDecoderWhileOpening = true;
+    await tester.tap(listen);
+    await _pumpUntil(tester, find.text('לא ניתן לנגן את הקובץ'));
+    expect(find.text('טוען את קובץ השמע…'), findsNothing);
+    expect(play, findsNothing);
+    // Async decoder failure must release the native source without keeping
+    // it open until the user dismisses the error panel.
+    final failedPlayer = audio.latestPlayerId!;
+    for (
+      var attempt = 0;
+      attempt < 10 && !audio.disposed.contains(failedPlayer);
+      attempt++
+    ) {
+      await tester.pump(const Duration(milliseconds: 10));
+      await tester.runAsync(
+        () => Future<void>.delayed(const Duration(milliseconds: 10)),
+      );
+    }
+    expect(audio.disposed, contains(failedPlayer));
+    await tester.tap(close);
+    await tester.pump();
+    await expectDisposed(failedPlayer);
+    audio.failDecoderWhileOpening = false;
+
     if (!Platform.isWindows) {
       // Replace a listed, ordinary file before the action can open it.
       lesson.deleteSync();
@@ -389,6 +413,13 @@ void main() {
     await openPlayer();
     final firstPlayer = audio.latestPlayerId!;
     expect(audio.opened.last, Uri.file(lesson.path));
+    await tester.tap(find.text('1.0x'));
+    await tester.pump();
+    await tester.tap(find.text('1.5x'));
+    await _pumpUntil(tester, find.text('1.5x'));
+    expect(close, findsOneWidget);
+    expect(audio.latestPlayerId, firstPlayer);
+    expect(audio.controls.last, 'setSpeed');
     await tester.tap(play);
     await _pumpUntil(tester, pause);
     await tester.tap(pause);
