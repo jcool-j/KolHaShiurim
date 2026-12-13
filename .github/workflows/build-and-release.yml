@@ -175,6 +175,11 @@ jobs:
           & .github/scripts/smoke-windows.ps1 -PackageRoot $installed -PackageLabel 'Installer' -StorageCase ExistingDocuments -ManagerShortcut $managerShortcut
           & .github/scripts/smoke-uninstall.ps1 -Setup $setup -PackageRoot $installed
 
+      - name: Set up a virtual render endpoint for managed playback smoke
+        shell: pwsh
+        timeout-minutes: 5
+        run: .github/scripts/setup-managed-playback-audio.ps1
+
       - name: Smoke-test managed lesson playback on Windows
         shell: pwsh
         timeout-minutes: 12
