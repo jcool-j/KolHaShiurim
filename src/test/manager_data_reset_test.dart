@@ -1,7 +1,7 @@
 import 'dart:convert';
 import 'dart:io';
 
-import 'package:drift/drift.dart' show Value, driftRuntimeOptions;
+import 'package:drift/drift.dart' show LazyDatabase, Value, driftRuntimeOptions;
 import 'package:drift/native.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:kol_hashiurim/core/database/database.dart';
@@ -365,4 +365,32 @@ void main() {
         ? 'Creating test symlinks needs optional Windows privileges'
         : false,
   );
+  test('unsafe sidecar stops reset before the lazy connection opens', () async {
+    final file = await resolveWindowsDatabaseFile(
+      documents: docs,
+      localAppData: local,
+    );
+    await file.create();
+    await Directory('${file.path}-journal').create();
+    var opened = false;
+    db = AppDatabase.forTesting(
+      LazyDatabase(() async {
+        opened = true;
+        return NativeDatabase.memory();
+      }),
+    );
+    addTearDown(db.close);
+    await expectLater(
+      reset().run(confirmed: true, mayReset: (_) => true),
+      throwsA(
+        isA<ManagerResetFailed>().having(
+          (e) => e.cause,
+          'cause',
+          isA<FileSystemException>(),
+        ),
+      ),
+    );
+    expect(opened, isFalse);
+    expect(await backups.exists(), isFalse);
+  });
 }
