@@ -1,7 +1,9 @@
 #include <flutter/dart_project.h>
 #include <flutter/flutter_view_controller.h>
 #include <windows.h>
-#include <wchar.h>
+
+#include <algorithm>
+#include <cstdlib>
 
 #include "flutter_window.h"
 #include "utils.h"
@@ -10,17 +12,20 @@ namespace {
 
 // The class is manager-only and independent of the translated title. Looking
 // it up by class doesn't require opening a potentially elevated process.
-bool FocusExistingInstance() {
+bool RequestExistingInstanceRestore() {
+  const UINT message = RegisterWindowMessageW(kManagerRestoreMessageName);
+  if (message == 0) return false;
   // A second launch can arrive while the first is registering its window.
-  for (int attempt = 0; attempt < 20; ++attempt) {
+  for (int attempt = 0; attempt < 40; ++attempt) {
     HWND window = FindWindowW(kManagerWindowClassName, nullptr);
     if (window != nullptr) {
-      if (!ShowWindowAsync(window, IsIconic(window) ? SW_RESTORE : SW_SHOW)) {
-        return false;
+      DWORD process_id = 0;
+      if (GetWindowThreadProcessId(window, &process_id) != 0) {
+        // A shell-launched copy can pass its foreground permission to the
+        // resident manager. If Windows denies it, still request visibility.
+        AllowSetForegroundWindow(process_id);
+        if (PostMessageW(window, message, 0, 0)) return true;
       }
-      // Visibility is requested even if Windows denies foreground activation.
-      SetForegroundWindow(window);
-      return true;
     }
     Sleep(100);
   }
@@ -34,8 +39,12 @@ int APIENTRY wWinMain(_In_ HINSTANCE instance, _In_opt_ HINSTANCE prev,
   // Prevent multiple instances of the app from running.
   // After "restart as administrator" the old process may still be closing:
   // wait briefly for its single-instance mutex to be released.
-  const bool relaunch =
-      wcsstr(command_line, L"--elevated-relaunch") != nullptr;
+  auto arguments = GetCommandLineArguments();
+  const auto has_argument = [&arguments](const char* name) {
+    return std::find(arguments.begin(), arguments.end(), name) !=
+           arguments.end();
+  };
+  const bool relaunch = has_argument("--elevated-relaunch");
   HANDLE hMutex = NULL;
   bool already_running = false;
   for (int attempt = 0; attempt < (relaunch ? 50 : 1); attempt++) {
@@ -51,12 +60,11 @@ int APIENTRY wWinMain(_In_ HINSTANCE instance, _In_opt_ HINSTANCE prev,
   if (already_running) {
     // Silent launches are used by Windows Startup and must not reveal the
     // manager. A timed-out elevation relaunch must not activate the old copy.
-    const auto arguments = GetCommandLineArguments();
-    for (const auto& argument : arguments) {
-      if (argument == "--silent" || argument == "-s") return EXIT_SUCCESS;
-    }
-    return !relaunch && FocusExistingInstance() ? EXIT_SUCCESS : EXIT_FAILURE;
+    if (has_argument("--silent") || has_argument("-s")) return EXIT_SUCCESS;
+    if (relaunch) return EXIT_FAILURE;
+    return RequestExistingInstanceRestore() ? EXIT_SUCCESS : EXIT_FAILURE;
   }
+  if (hMutex == nullptr) return EXIT_FAILURE;
 
   // Attach to console when present (e.g., 'flutter run') or create a
   // new console when running with a debugger.
@@ -70,10 +78,7 @@ int APIENTRY wWinMain(_In_ HINSTANCE instance, _In_opt_ HINSTANCE prev,
 
   flutter::DartProject project(L"data");
 
-  std::vector<std::string> command_line_arguments =
-      GetCommandLineArguments();
-
-  project.set_dart_entrypoint_arguments(std::move(command_line_arguments));
+  project.set_dart_entrypoint_arguments(std::move(arguments));
 
   FlutterWindow window(project);
   Win32Window::Point origin(10, 10);
