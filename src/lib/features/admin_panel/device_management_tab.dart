@@ -6,11 +6,13 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:kol_hashiurim/core/database/database.dart';
 import 'package:kol_hashiurim/core/providers/providers.dart';
+import 'package:kol_hashiurim/features/admin_panel/serial_change_feedback.dart';
 import 'package:kol_hashiurim/models/device_info.dart';
-import 'package:kol_hashiurim/services/device_service.dart';
 import 'package:kol_hashiurim/services/log_service.dart';
+import 'package:kol_hashiurim/services/volume_id_explorer.dart';
 import 'package:kol_hashiurim/tray/admin_elevation.dart';
 import 'package:path/path.dart' as p;
+import 'package:url_launcher/url_launcher.dart';
 
 /// Opens the add-device dialog with [userId] already selected, so adding a
 /// user with device sign-in is a single flow.
@@ -175,7 +177,7 @@ class __DeviceDialogState extends ConsumerState<_DeviceDialog> {
   String? _mountPath;
   bool _isLoading = false;
   bool _isChangingSerial = false;
-  String? _serialChangeError;
+  SerialChangeFeedback? _serialChangeFeedback;
   late bool _restrictSourcePath;
   late bool _isDisabled;
   late final LogService _logService;
@@ -333,7 +335,7 @@ class __DeviceDialogState extends ConsumerState<_DeviceDialog> {
   Future<void> _changeDeviceSerial() async {
     setState(() {
       _isChangingSerial = true;
-      _serialChangeError = null;
+      _serialChangeFeedback = null;
     });
     final db = ref.read(databaseProvider);
     final oldSerial = _serialController.text;
@@ -405,11 +407,13 @@ class __DeviceDialogState extends ConsumerState<_DeviceDialog> {
       );
       if (mounted) {
         setState(() {
-          _serialChangeError = driveChanged
-              ? 'המספר הסידורי של הכונן הוחלף מ-$oldSerial ל-$newSerial, '
-                    'אבל עדכון הרשומה במערכת נכשל. יש לעדכן ידנית את ההתקן '
-                    'למספר $newSerial.'
-              : serialChangeFailureMessage(
+          _serialChangeFeedback = driveChanged
+              ? SerialChangeFeedback(
+                  'המספר הסידורי של הכונן הוחלף מ-$oldSerial ל-$newSerial, '
+                  'אבל עדכון הרשומה במערכת נכשל. יש לעדכן ידנית את ההתקן '
+                  'למספר $newSerial.',
+                )
+              : serialChangeFailureFeedback(
                   e,
                   runningAsAdmin: isRunningAsAdmin(),
                 );
@@ -419,6 +423,46 @@ class __DeviceDialogState extends ConsumerState<_DeviceDialog> {
       if (mounted) {
         setState(() => _isChangingSerial = false);
       }
+    }
+  }
+
+  Future<void> _openVolumeIdDownload(Uri uri) async {
+    try {
+      if (await launchUrl(uri, mode: LaunchMode.externalApplication)) return;
+      _logService.logWarning(
+        'Unable to open Microsoft VolumeID download page.',
+      );
+    } catch (e, st) {
+      _logService.logError(
+        'Unable to open Microsoft VolumeID download page.',
+        e,
+        st,
+      );
+    }
+    if (!mounted) return;
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(content: Text('לא ניתן לפתוח את דף ההורדה. פתח בדפדפן: $uri')),
+    );
+  }
+
+  Future<void> _revealVolumeId(String path) async {
+    try {
+      await revealVolumeIdInExplorer(path);
+    } catch (e, st) {
+      _logService.logError(
+        'Unable to reveal Volumeid.exe in File Explorer.',
+        e,
+        st,
+      );
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text(
+            'לא ניתן להציג את Volumeid.exe בסייר הקבצים. '
+            'בדוק שהקובץ עדיין בתיקיית התוכנה או ב-PATH ונסה שוב.',
+          ),
+        ),
+      );
     }
   }
 
@@ -593,18 +637,11 @@ class __DeviceDialogState extends ConsumerState<_DeviceDialog> {
                     onPressed: _isChangingSerial ? null : _changeDeviceSerial,
                   ),
                 ),
-              if (_serialChangeError case final message?)
-                Padding(
-                  padding: const EdgeInsets.only(top: 8),
-                  child: Semantics(
-                    liveRegion: true,
-                    child: Text(
-                      message,
-                      style: TextStyle(
-                        color: Theme.of(context).colorScheme.error,
-                      ),
-                    ),
-                  ),
+              if (_serialChangeFeedback case final feedback?)
+                SerialChangeFeedbackView(
+                  feedback: feedback,
+                  openDownload: _openVolumeIdDownload,
+                  revealExecutable: _revealVolumeId,
                 ),
               const SizedBox(height: 16),
               TextFormField(
@@ -690,35 +727,4 @@ String serialAlreadyTakenMessage(String? userName) {
       : 'המשתמש $userName';
   return 'המספר הסידורי כבר מזוהה במערכת עם $who. '
       'מחק אותו תחילה ואז הגדר מחדש כאן.';
-}
-
-/// Keep support instructions specific to the known cause; don't show raw
-/// process output or claim that every VolumeID failure is due to elevation.
-String serialChangeFailureMessage(
-  Object error, {
-  required bool runningAsAdmin,
-}) {
-  if (error is VolumeIdNotFoundException) {
-    return 'לא נמצא Volumeid.exe. הורד את VolumeID מאתר Microsoft Sysinternals '
-        'והצב את Volumeid.exe לצד kol_hashiurim.exe או בתיקייה שנמצאת ב-PATH.';
-  }
-  final reason = error is VolumeIdProcessException ? error.reason : null;
-  if (reason == VolumeIdFailureReason.licenseNotAccepted) {
-    return 'לפני השימוש הראשון ב-VolumeID יש לעיין בתנאי הרישיון של '
-        'Microsoft Sysinternals. תחת אותו חשבון Windows שמריץ את תוכנת הניהול, '
-        'הפעל בעצמך את Volumeid.exe שהתקנת, בלי לציין כונן או מספר סידורי. '
-        'עיין בתנאים שמוצגים ואשר אותם רק אם אתה מסכים. לאחר מכן נסה שוב. '
-        'התוכנה אינה מאשרת את התנאים בשמך.';
-  }
-  if (reason == VolumeIdFailureReason.writeFailed ||
-      (reason == VolumeIdFailureReason.accessDenied && runningAsAdmin)) {
-    return 'VolumeID לא הצליח לעדכן את המספר הסידורי בכונן. '
-        'בדוק שההתקן מחובר ואינו מוגן מפני כתיבה. פרטים ביומן.';
-  }
-  if (reason == VolumeIdFailureReason.elevationRequired || !runningAsAdmin) {
-    return 'שינוי מספר סידורי דורש הרשאות מנהל. לחץ לחיצה ימנית על סמל '
-        'התוכנה במגש המערכת ובחר "יציאה". לאחר מכן לחץ לחיצה ימנית על '
-        'קיצור הדרך של תוכנת הניהול ובחר "הפעל כמנהל".';
-  }
-  return 'שינוי המספר הסידורי נכשל. בדוק שההתקן מחובר וחפש פרטים ביומן.';
 }
