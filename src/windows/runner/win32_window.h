@@ -9,6 +9,8 @@
 
 inline constexpr wchar_t kManagerWindowClassName[] =
     L"KOL_HASHIURIM_MANAGER_WIN32_WINDOW";
+inline constexpr wchar_t kManagerRestoreMessageName[] =
+    L"KolHaShiurim.Manager.RequestRestore.v1";
 
 // A class abstraction for a high DPI-aware Win32 Window. Intended to be
 // inherited from by classes that wish to specialize with custom
