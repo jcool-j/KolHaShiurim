@@ -14,6 +14,7 @@ import 'package:kol_hashiurim/features/uploader/wizard/name_helpers.dart';
 import 'package:kol_hashiurim/features/uploader/wizard/preview_player.dart';
 import 'package:kol_hashiurim/features/uploader/wizard/trim_service.dart';
 import 'package:kol_hashiurim/features/user_panel/providers/user_panel_providers.dart';
+import 'package:kol_hashiurim/features/user_panel/screens/file_manager_screen.dart';
 import 'package:kol_hashiurim/models/app_user.dart';
 import 'package:kol_hashiurim/models/device_info.dart';
 import 'package:kol_hashiurim/services/device_service.dart';
@@ -69,6 +70,8 @@ class UploadWizardScreen extends ConsumerStatefulWidget {
 class _UploadWizardScreenState extends ConsumerState<UploadWizardScreen> {
   static const _undoSeconds = 20;
 
+  bool _showFileManager = false;
+  List<UserPermissionInfo>? _deniedManagementSnapshot;
   int _step = 0;
   File? _selectedFile;
   Duration? _duration;
@@ -601,11 +604,40 @@ class _UploadWizardScreenState extends ConsumerState<UploadWizardScreen> {
       user: (u) => u.sourceSerial ?? u.device?.serialNumber ?? 'לא נבחר',
       orElse: () => '',
     );
+    final managementAsync = ref.watch(fileManagementPermissionsProvider);
+    final managementPermissions = managementAsync.asData?.value;
+    final manageableRoots = manageableRootsFor(
+      authState.isUser &&
+              !managementAsync.isLoading &&
+              !identical(managementPermissions, _deniedManagementSnapshot)
+          ? managementPermissions ?? const []
+          : const [],
+    );
+    if (manageableRoots.isEmpty) _showFileManager = false;
+    if (_showFileManager) {
+      return FileManagerScreen(
+        key: ObjectKey(managementPermissions),
+        roots: manageableRoots,
+        onBack: () => setState(() => _showFileManager = false),
+        onAuthorizationLost: () => setState(() {
+          _showFileManager = false;
+          _deniedManagementSnapshot = managementPermissions;
+        }),
+      );
+    }
     const titles = ['בחירת קובץ', 'שם וחיתוך', 'סיכום והעלאה', 'ההעלאה הושלמה'];
     return Scaffold(
       appBar: AppBar(
         title: Text('העלאת שיעור - שלום, $userName'),
         actions: [
+          if (manageableRoots.isNotEmpty)
+            TextButton.icon(
+              onPressed: _busy || _record != null || _logoutAfterBubble
+                  ? null
+                  : () => setState(() => _showFileManager = true),
+              icon: const Icon(Icons.folder_shared_outlined),
+              label: const Text('ניהול קבצים'),
+            ),
           IconButton(
             icon: const Icon(Icons.logout),
             tooltip: 'סיום וסגירה',
