@@ -507,9 +507,6 @@ class _FileManagerScreenState extends ConsumerState<FileManagerScreen> {
     ref.listen(authStateProvider, (previous, next) {
       if (previous != next) setState(_clearPreview);
     });
-    ref.listen(fileManagementPermissionsProvider, (_, next) {
-      if (next.hasValue || next.hasError) unawaited(_checkPreviewPermission());
-    });
     final theme = Theme.of(context);
     final isCurrent = ModalRoute.isCurrentOf(context) ?? true;
     if (!isCurrent && _preview != null) {
