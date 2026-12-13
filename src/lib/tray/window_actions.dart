@@ -6,6 +6,7 @@ import 'package:go_router/go_router.dart';
 import 'package:tray_manager/tray_manager.dart';
 import 'package:window_manager/window_manager.dart';
 import 'package:flutter/services.dart';
+import 'package:flutter/widgets.dart' show WidgetsBinding;
 import 'package:win32/win32.dart' as win32;
 
 class WindowActions {
@@ -20,6 +21,21 @@ class WindowActions {
   static bool isUploader = false;
   static bool _exiting = false;
   static final List<Future<void>> _pendingBeforeExit = [];
+  static Future<void>? _managerTransition;
+
+  // Complete a close-to-tray already in progress before restoring. Rapid
+  // shortcut or tray clicks must not race hide() against show().
+  static Future<void> _queueManagerTransition(Future<void> Function() action) {
+    final next = (_managerTransition ?? Future<void>.value()).then((_) {
+      if (!_exiting) return action();
+    });
+    final tail = next.catchError((Object _, StackTrace _) {});
+    _managerTransition = tail;
+    tail.whenComplete(() {
+      if (identical(_managerTransition, tail)) _managerTransition = null;
+    });
+    return next;
+  }
 
   /// Work that must finish before the uploader window is destroyed, such as
   /// deleting the source file chosen for deletion after an upload.
@@ -163,12 +179,12 @@ class WindowActions {
     }
   }
 
-  static Future<void> showAdminPanel() async {
+  static Future<void> showAdminPanel() => _queueManagerTransition(() async {
     await _switchToAdminMode();
     router.go('/admin');
     await windowManager.show();
     await windowManager.focus();
-  }
+  });
 
   static Future<void> showUserPanel() async {
     if (isUploader) {
@@ -186,16 +202,19 @@ class WindowActions {
     _forceShowOnTop();
   }
 
-  static Future<void> hide({bool resizeToAdmin = true}) async {
-    if (resizeToAdmin) {
-      await _switchToAdminMode();
-    } else {
-      await windowManager.setAlwaysOnTop(false);
-    }
-    await windowManager.hide();
-  }
+  static Future<void> hide({required Future<void> dialogsDismissed}) =>
+      _queueManagerTransition(() async {
+        // Complete any outgoing dialog and paint the locked page before
+        // hiding. The next restore must not show the old session's frame.
+        await dialogsDismissed;
+        await WidgetsBinding.instance.endOfFrame;
+        await windowManager.setAlwaysOnTop(false);
+        await windowManager.hide();
+      });
 
   static Future<void> exitApp() async {
+    if (_exiting) return;
+    _exiting = true;
     await _runBeforeExit();
     try {
       await trayManager.destroy().timeout(const Duration(seconds: 2));
