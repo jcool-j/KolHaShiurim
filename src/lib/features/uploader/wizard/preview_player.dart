@@ -20,11 +20,25 @@ String _formatDuration(Duration d) {
 }
 
 /// Audio preview with play, pause, seek and playback speed. WAV files are
-/// played through a clean temp copy so they show their real length.
+/// normally played through a clean temp copy so they show their real length.
 class PreviewPlayer extends StatefulWidget {
-  const PreviewPlayer({super.key, required this.file, this.onDuration});
+  const PreviewPlayer({
+    super.key,
+    required this.file,
+    this.onDuration,
+    this.readOnlyFile = false,
+    this.beforeOpenFile,
+  });
 
   final File file;
+
+  /// Play the original without preparing a temporary WAV or probing duration
+  /// in a subprocess. Show a playback error if the original cannot be played.
+  final bool readOnlyFile;
+
+  /// Optional final path validation immediately before passing the file to
+  /// the player. A failed check must not open the path.
+  final Future<bool> Function()? beforeOpenFile;
 
   /// Called with the real length of the file once it is known.
   final ValueChanged<Duration?>? onDuration;
@@ -39,20 +53,40 @@ class _PreviewPlayerState extends State<PreviewPlayer> {
   Duration? _wavDuration;
   Duration? _probedDuration;
   StreamSubscription<Duration?>? _durationSub;
+  StreamSubscription<PlayerException>? _errorSub;
   int _loadId = 0;
   double _speed = 1.0;
   String? _error;
+  bool _ready = false;
 
   @override
   void initState() {
     super.initState();
+    _errorSub = _player.errorStream.listen((_) => _showPlaybackError());
     unawaited(_load());
+  }
+
+  void _showPlaybackError() {
+    if (!mounted || _error != null) return;
+    setState(() => _error = 'לא ניתן לנגן את הקובץ');
+    if (widget.readOnlyFile && _player.playing) {
+      unawaited(_player.pause().catchError((Object _) {}));
+    }
+  }
+
+  Future<void> _runControl(Future<void> Function() action) async {
+    try {
+      await action();
+    } catch (_) {
+      _showPlaybackError();
+    }
   }
 
   @override
   void didUpdateWidget(covariant PreviewPlayer oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (oldWidget.file.path != widget.file.path) {
+    if (oldWidget.file.path != widget.file.path ||
+        oldWidget.readOnlyFile != widget.readOnlyFile) {
       unawaited(_load());
     }
   }
@@ -71,21 +105,29 @@ class _PreviewPlayerState extends State<PreviewPlayer> {
 
   Future<void> _load() async {
     final loadId = ++_loadId;
+    final file = widget.file;
+    final readOnly = widget.readOnlyFile;
+    _ready = false;
+    _error = null;
     try {
       await _player.stop();
+      if (!mounted || loadId != _loadId) return;
       await _clearTemp();
+      if (!mounted || loadId != _loadId) return;
       _wavDuration = null;
       _probedDuration = null;
       await _durationSub?.cancel();
+      if (!mounted || loadId != _loadId) return;
       // The player can learn the length after the file is loaded: report it.
       _durationSub = _player.durationStream.listen((d) {
-        if (d != null && d > Duration.zero && loadId == _loadId) {
+        if (d != null && d > Duration.zero && mounted && loadId == _loadId) {
           widget.onDuration?.call(_wavDuration ?? d);
         }
       });
-      var path = widget.file.path;
-      if (p.extension(path).toLowerCase() == '.wav') {
-        final info = await readWavInfo(widget.file);
+      var path = file.path;
+      if (!readOnly && p.extension(path).toLowerCase() == '.wav') {
+        final info = await readWavInfo(file);
+        if (!mounted || loadId != _loadId) return;
         if (info != null) {
           _wavDuration = info.duration;
           final temp = File(
@@ -94,34 +136,64 @@ class _PreviewPlayerState extends State<PreviewPlayer> {
               'kol_hashiurim_wizard_${DateTime.now().microsecondsSinceEpoch}.wav',
             ),
           );
-          if (await writeCanonicalWavCopy(widget.file, temp, info)) {
+          if (await writeCanonicalWavCopy(file, temp, info)) {
+            if (!mounted || loadId != _loadId) {
+              await temp.delete();
+              return;
+            }
             _tempFile = temp;
             path = temp.path;
           }
         }
       }
-      final loaded = await _player.setFilePath(path);
+      final beforeOpenFile = widget.beforeOpenFile;
+      if (beforeOpenFile != null && !await beforeOpenFile()) {
+        if (loadId == _loadId) _showPlaybackError();
+        return;
+      }
+      if (!mounted || loadId != _loadId) return;
+      final opening = _player.setFilePath(path);
+      final loaded = await (readOnly
+          ? opening.timeout(const Duration(seconds: 15))
+          : opening);
+      if (!mounted || loadId != _loadId) return;
       await _player.setSpeed(_speed);
+      if (!mounted || loadId != _loadId) return;
       var known = _wavDuration ?? loaded;
-      if (known == null || known <= Duration.zero) {
+      if (!readOnly && (known == null || known <= Duration.zero)) {
         // The player gave no length (common for MP3 without a length header
         // and for some recorder files). Ask ffmpeg, so end-trim still works.
-        known = await probeAudioDuration(widget.file);
-        if (loadId != _loadId) return;
+        known = await probeAudioDuration(file);
+        if (!mounted || loadId != _loadId) return;
         _probedDuration = known;
       }
       widget.onDuration?.call(known);
-      if (mounted) setState(() => _error = null);
-    } catch (e) {
-      if (mounted) setState(() => _error = 'לא ניתן לנגן את הקובץ');
+      if (mounted) setState(() => _ready = true);
+    } catch (_) {
+      if (loadId == _loadId) _showPlaybackError();
+    }
+  }
+
+  Future<void> _releasePlayer() async {
+    // just_audio 0.10.5 takes its platform lock inside dispose(). Stop the
+    // active decoder before disposal so the transition can take that lock.
+    try {
+      await _player.stop();
+    } finally {
+      try {
+        await _player.dispose();
+      } finally {
+        await _clearTemp();
+      }
     }
   }
 
   @override
   void dispose() {
+    ++_loadId;
     unawaited(_durationSub?.cancel());
-    unawaited(_player.dispose());
-    unawaited(_clearTemp());
+    unawaited(_errorSub?.cancel());
+    unawaited(_releasePlayer().catchError((Object _) {}));
     super.dispose();
   }
 
@@ -130,6 +202,7 @@ class _PreviewPlayerState extends State<PreviewPlayer> {
     if (_error != null) {
       return Text(_error!);
     }
+    if (!_ready) return const Text('טוען את קובץ השמע…');
     return Column(
       mainAxisSize: MainAxisSize.min,
       children: [
@@ -155,8 +228,10 @@ class _PreviewPlayerState extends State<PreviewPlayer> {
                         max: totalMs <= 0 ? 1.0 : totalMs,
                         onChanged: totalMs <= 0
                             ? null
-                            : (v) => _player.seek(
-                                Duration(milliseconds: v.round()),
+                            : (v) => _runControl(
+                                () => _player.seek(
+                                  Duration(milliseconds: v.round()),
+                                ),
                               ),
                       ),
                     ),
@@ -167,33 +242,67 @@ class _PreviewPlayerState extends State<PreviewPlayer> {
             );
           },
         ),
-        Row(
-          mainAxisAlignment: MainAxisAlignment.center,
+        Wrap(
+          alignment: WrapAlignment.center,
+          crossAxisAlignment: WrapCrossAlignment.center,
           children: [
             IconButton(
               icon: const Icon(Icons.replay_10),
               tooltip: 'אחורה 10 שניות',
-              onPressed: () => _player.seek(
-                _clampSeek(_player.position - const Duration(seconds: 10)),
+              onPressed: () => _runControl(
+                () => _player.seek(
+                  _clampSeek(_player.position - const Duration(seconds: 10)),
+                ),
               ),
             ),
             StreamBuilder<PlayerState>(
               stream: _player.playerStateStream,
               builder: (context, snapshot) {
-                final playing = snapshot.data?.playing ?? false;
+                final completed =
+                    snapshot.data?.processingState == ProcessingState.completed;
+                final playing = (snapshot.data?.playing ?? false) && !completed;
                 return IconButton(
                   iconSize: 40,
                   icon: Icon(playing ? Icons.pause_circle : Icons.play_circle),
                   tooltip: playing ? 'השהה' : 'נגן',
-                  onPressed: playing ? _player.pause : _player.play,
+                  onPressed: () => _runControl(() async {
+                    if (playing) {
+                      await _player.pause();
+                    } else {
+                      final beforeOpenFile = widget.beforeOpenFile;
+                      if (beforeOpenFile != null && !await beforeOpenFile()) {
+                        _showPlaybackError();
+                        return;
+                      }
+                      if (!mounted) return;
+                      if (completed) {
+                        await _player.pause();
+                        await _player.seek(Duration.zero);
+                      }
+                      if (mounted) await _player.play();
+                    }
+                  }),
                 );
               },
             ),
+            if (widget.readOnlyFile)
+              IconButton(
+                icon: const Icon(Icons.stop_circle_outlined),
+                tooltip: 'עצור',
+                // Reset without unloading/reopening the source on resume.
+                onPressed: () => _runControl(() async {
+                  await _player.pause();
+                  await _player.seek(Duration.zero);
+                }),
+              ),
             IconButton(
               icon: const Icon(Icons.forward_10),
               tooltip: 'קדימה 10 שניות',
-              onPressed: () =>
-                  _player.seek(_player.position + const Duration(seconds: 10)),
+              onPressed: () => _runControl(
+                () => _player.seek(
+                  _player.position + const Duration(seconds: 10),
+                ),
+              ),
             ),
             const SizedBox(width: 16),
             const Text('מהירות:'),
@@ -211,7 +320,7 @@ class _PreviewPlayerState extends State<PreviewPlayer> {
               onChanged: (s) {
                 if (s == null) return;
                 setState(() => _speed = s);
-                unawaited(_player.setSpeed(s));
+                unawaited(_runControl(() => _player.setSpeed(s)));
               },
             ),
           ],
