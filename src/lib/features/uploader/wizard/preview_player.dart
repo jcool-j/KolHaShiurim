@@ -70,10 +70,24 @@ class _PreviewPlayerState extends State<PreviewPlayer> {
     unawaited(_load());
   }
 
+  String _decoderDiagnostic(int code, String? message) {
+    // Keep the native source of the failure, not the platform message, which
+    // may contain a path. HRESULT stays signed for comparison with WinRT.
+    final origin = switch (message) {
+      String value when value.startsWith('MediaFailed: ') => ' [MediaFailed]',
+      String value when value.startsWith('ItemFailed: ') => ' [ItemFailed]',
+      _ => '',
+    };
+    return 'decoder error ($code)$origin';
+  }
+
   void _showPlaybackError(Object failure) {
     if (!mounted || _error != null) return;
     widget.onPlaybackFailure?.call(switch (failure) {
-      PlayerException(:final code) => 'decoder error ($code)',
+      PlayerException(:final code, :final message) => _decoderDiagnostic(
+        code,
+        message,
+      ),
       TimeoutException() => 'timed out waiting for the decoder',
       String() => failure,
       _ => failure.runtimeType.toString(),
@@ -169,7 +183,9 @@ class _PreviewPlayerState extends State<PreviewPlayer> {
       if (!mounted || loadId != _loadId || _error != null) return;
       final playbackError = _player.playbackEvent.errorCode;
       if (playbackError != null) {
-        _showPlaybackError('decoder error ($playbackError)');
+        _showPlaybackError(
+          _decoderDiagnostic(playbackError, _player.playbackEvent.errorMessage),
+        );
         return;
       }
       await _player.setSpeed(_speed);
