@@ -11,6 +11,7 @@ set(PLUGIN_NAME "just_audio_windows_plugin")
 add_library(${PLUGIN_NAME} SHARED
   "just_audio_windows_plugin.cpp"
   "player.hpp"
+  "file_uri_path.hpp"
 )
 apply_standard_settings(${PLUGIN_NAME})
 set_target_properties(${PLUGIN_NAME} PROPERTIES
@@ -18,7 +19,7 @@ set_target_properties(${PLUGIN_NAME} PROPERTIES
 target_compile_definitions(${PLUGIN_NAME} PRIVATE FLUTTER_PLUGIN_IMPL)
 target_include_directories(${PLUGIN_NAME} INTERFACE
   "${CMAKE_CURRENT_SOURCE_DIR}/include")
-target_link_libraries(${PLUGIN_NAME} PRIVATE flutter flutter_wrapper_plugin)
+target_link_libraries(${PLUGIN_NAME} PRIVATE flutter flutter_wrapper_plugin Shcore)
 
 # List of absolute paths to libraries that should be bundled with the plugin
 set(just_audio_windows_bundled_libraries
