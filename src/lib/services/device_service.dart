@@ -8,6 +8,14 @@ import 'package:kol_hashiurim/services/device_scanner_isolate.dart';
 
 typedef DeviceScanner = Future<List<ConnectedDeviceInfo>> Function();
 
+/// The optional Microsoft tool was not found in the configured search paths.
+class VolumeIdNotFoundException implements Exception {
+  const VolumeIdNotFoundException();
+
+  @override
+  String toString() => 'Volumeid.exe was not found beside the app or on PATH.';
+}
+
 Future<String?> findVolumeIdExecutable({
   String? applicationExecutable,
   String? pathEnvironment,
@@ -184,11 +192,7 @@ class DeviceService {
       }
       final volumeIdPath = await findVolumeIdExecutable();
       if (volumeIdPath == null) {
-        throw StateError(
-          'VolumeID לא נמצא. יש להוריד את Volumeid.exe מאתר Microsoft '
-          '(https://learn.microsoft.com/sysinternals/downloads/volumeid) '
-          'ולשמור אותו לצד התוכנה או להוסיף את התיקייה שלו ל-PATH',
-        );
+        throw const VolumeIdNotFoundException();
       }
 
       final result = await Process.run(volumeIdPath, [
