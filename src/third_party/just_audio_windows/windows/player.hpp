@@ -9,6 +9,7 @@
 
 // This must be included before many other Windows headers.
 #include <windows.h>
+#include <shcore.h>
 
 #include <flutter/event_channel.h>
 #include <flutter/event_stream_handler_functions.h>
@@ -21,6 +22,9 @@
 #include <winrt/Windows.Media.Core.h>
 #include <winrt/Windows.Media.Playback.h>
 #include <winrt/Windows.System.h>
+#include <winrt/Windows.Storage.h>
+#include <winrt/Windows.Storage.Streams.h>
+#include "file_uri_path.hpp"
 #include "url_code.hpp"
 
 #define TO_MILLISECONDS(timespan) timespan.count() / 10000
@@ -148,26 +152,6 @@ public:
     }
   }
 
-  void Error(const std::string& error_code,
-    const std::string& error_message) {
-    auto state = state_;
-    auto code_copy = error_code;
-    auto message_copy = error_message;
-    if (run_on_platform_thread_) {
-      run_on_platform_thread_([state, code_copy, message_copy]() mutable {
-        std::lock_guard<std::mutex> lock(state->mutex);
-        if (state->sink) {
-          state->sink->Error(code_copy, message_copy);
-        }
-      });
-      return;
-    }
-
-    std::lock_guard<std::mutex> lock(state->mutex);
-    if (state->sink) {
-      state->sink->Error(code_copy, message_copy);
-    }
-  }
 private:
   PlatformTaskRunner run_on_platform_thread_;
   std::shared_ptr<JustAudioSinkState> state_;
@@ -186,6 +170,7 @@ public:
   std::unique_ptr<JustAudioEventSink> data_sink_ = nullptr;
 
   winrt::event_token playback_state_changed_token_{};
+  winrt::event_token seek_completed_token_{};
   winrt::event_token media_failed_token_{};
   winrt::event_token media_opened_token_{};
   winrt::event_token current_item_changed_token_{};
@@ -223,32 +208,18 @@ public:
       broadcastState();
     });
 
+    // The actual position may update after setting it, particularly paused.
+    seek_completed_token_ = mediaPlayer.PlaybackSession().SeekCompleted([=](auto, const auto& args) -> void {
+      broadcastState();
+    });
+
     // Player error event
     media_failed_token_ = mediaPlayer.MediaFailed([=](auto, const Playback::MediaPlayerFailedEventArgs& args) -> void {
       std::string errorMessage = winrt::to_string(args.ErrorMessage());
 
       std::cerr << "[just_audio_windows] Media error: " << errorMessage << std::endl;
 
-      auto code = "unknown";
-
-      switch (args.Error()) {
-      case Playback::MediaPlayerError::Unknown:
-        break;
-      case Playback::MediaPlayerError::Aborted:
-        code = "aborted";
-        break;
-      case Playback::MediaPlayerError::NetworkError:
-        code = "networkError";
-        break;
-      case Playback::MediaPlayerError::DecodingError:
-        code = "decodingError";
-        break;
-      case Playback::MediaPlayerError::SourceNotSupported:
-        code = "sourceNotSupported";
-        break;
-      }
-
-      event_sink_->Error(code, errorMessage);
+      broadcastFailure(args.ExtendedErrorCode().value, errorMessage);
     });
 
     // Fires when the media source has been opened. This is important because
@@ -269,27 +240,7 @@ public:
 
       std::cerr << "[just_audio_windows] Item error: " << message << std::endl;
 
-      auto code = "unknown";
-
-      switch (args.Error().ErrorCode()) {
-      case Playback::MediaPlaybackItemErrorCode::Aborted:
-        code = "aborted";
-        break;
-      case Playback::MediaPlaybackItemErrorCode::NetworkError:
-        code = "networkError";
-        break;
-      case Playback::MediaPlaybackItemErrorCode::DecodeError:
-        code = "decodeError";
-        break;
-      case Playback::MediaPlaybackItemErrorCode::SourceNotSupportedError:
-        code = "sourceNotSupportedError";
-        break;
-      case Playback::MediaPlaybackItemErrorCode::EncryptionError:
-        code = "encryptionError";
-        break;
-      }
-
-      event_sink_->Error(code, message);
+      broadcastFailure(args.Error().ExtendedError().value, message);
     });
   }
   AudioPlayer::~AudioPlayer() {
@@ -300,6 +251,10 @@ public:
     try {
       mediaPlayer.PlaybackSession().PlaybackStateChanged(
         playback_state_changed_token_);
+    } catch (...) {
+    }
+    try {
+      mediaPlayer.PlaybackSession().SeekCompleted(seek_completed_token_);
     } catch (...) {
     }
     try {
@@ -330,28 +285,40 @@ public:
     const flutter::MethodCall<flutter::EncodableValue>& method_call,
     std::unique_ptr<flutter::MethodResult<flutter::EncodableValue>> result
   ) {
-    const auto* args = std::get_if<flutter::EncodableMap>(method_call.arguments());
+    const auto* args = method_call.arguments() == nullptr ? nullptr :
+        std::get_if<flutter::EncodableMap>(method_call.arguments());
 
     std::cerr << "[just_audio_windows] Called " << method_call.method_name() << std::endl;
 
+    // WinRT can fail synchronously (for example if the read-only file stream
+    // cannot open). Return the numeric HRESULT expected by just_audio.
+    try {
+      HandleCommand(method_call, args, result.get());
+    } catch (winrt::hresult_error const& error) {
+      result->Error(std::to_string(error.code().value), winrt::to_string(error.message()));
+    } catch (std::exception const& error) {
+      result->Error("command_error", error.what());
+    }
+  }
+
+  void HandleCommand(const flutter::MethodCall<flutter::EncodableValue>& method_call,
+      const flutter::EncodableMap* args,
+      flutter::MethodResult<flutter::EncodableValue>* result) {
+    const flutter::EncodableMap empty_args;
+    if (args == nullptr) args = &empty_args;
     if (method_call.method_name().compare("load") == 0) {
       const auto* audioSourceData = std::get_if<flutter::EncodableMap>(ValueOrNull(*args, "audioSource"));
       const auto* initialPosition = std::get_if<int>(ValueOrNull(*args, "initialPosition"));
       const auto* initialIndex = std::get_if<int>(ValueOrNull(*args, "initialIndex"));
 
-      try {
-        loadSource(*audioSourceData);
-      } catch (winrt::hresult_error const& error) {
-        return result->Error("load_error", winrt::to_string(error.message()));
-      } catch (std::exception const& error) {
-        return result->Error("load_error", error.what());
-      }
-
+      if (!audioSourceData) return result->Error("load_error", "Missing audio source");
+      loadSource(*audioSourceData);
       if (initialIndex != nullptr) {
         seekToItem((uint32_t)*initialIndex);
       }
-
-      if (initialPosition != nullptr) {
+      // Zero is the native default. Setting it while opening risks a seek
+      // into an uninitialized decoder and serves no purpose.
+      if (initialPosition != nullptr && *initialPosition != 0) {
         seekToPosition(*initialPosition);
       }
 
@@ -430,6 +397,7 @@ public:
       result->Success(flutter::EncodableMap());
     } else if (method_call.method_name().compare("setShuffleOrder") == 0) {
       const auto* source = std::get_if<flutter::EncodableMap>(ValueOrNull(*args, "audioSource"));
+      if (!source) return result->Error("argument_error", "Missing audio source");
 
       setShuffleOrder(*source);
 
@@ -595,11 +563,31 @@ public:
       const std::string* type = std::get_if<std::string>(ValueOrNull(source, "type"));
       if (type->compare("progressive") == 0 || type->compare("dash") == 0 || type->compare("hls") == 0) {
           const auto* uri = std::get_if<std::string>(ValueOrNull(source, "uri"));
+          if (!uri) throw std::invalid_argument("Missing audio source URI");
           std::string sourceUri;
           if (uri->rfind("file:", 0) == 0) {
-              // Dart has already escaped each file-URI segment. Decoding it
-              // before WinRT parses it can reinterpret filename characters
-              // (+, #, %, etc.) and open a different path than was checked.
+              // Windows.Foundation.Uri uses the current code page to interpret
+              // escapes; Dart uses UTF-8. For MP3/WAV open the exact decoded
+              // filename as a read-only stream, without reparsing it as a URI.
+              const auto dot = uri->find_last_of('.');
+              auto extension = dot == std::string::npos ? "" : uri->substr(dot);
+              for (auto& c : extension) {
+                if ('A' <= c && c <= 'Z') c = static_cast<char>(c + ('a' - 'A'));
+              }
+              if (extension == ".mp3" || extension == ".wav") {
+                const auto path = TO_WIDESTRING(
+                    just_audio_windows::FileUriToUtf8Path(*uri));
+                if (path.empty()) throw std::invalid_argument("Invalid UTF-8 file path");
+                using winrt::Windows::Storage::Streams::IRandomAccessStream;
+                IRandomAccessStream stream{nullptr};
+                winrt::check_hresult(::CreateRandomAccessStreamOnFile(
+                    path.c_str(),
+                    static_cast<DWORD>(winrt::Windows::Storage::FileAccessMode::Read),
+                    winrt::guid_of<IRandomAccessStream>(),
+                    winrt::put_abi(stream)));
+                return MediaSource::CreateFromStream(
+                    stream, extension == ".mp3" ? L"audio/mpeg" : L"audio/wav");
+              }
               sourceUri = *uri;
           } else {
               UrlDecode(*uri, sourceUri);
@@ -613,6 +601,21 @@ public:
       }
   }
 
+
+  // just_audio 0.10.5 ignores EventChannel error envelopes. Publish its
+  // regular playback-event map with the HRESULT so errorStream receives it.
+  void broadcastFailure(int32_t hresult, const std::string& message) {
+    const auto now = std::chrono::system_clock::now();
+    auto event = flutter::EncodableMap{
+      {EncodableValue("processingState"), EncodableValue(3)},
+      {EncodableValue("updatePosition"), EncodableValue(int64_t{0})},
+      {EncodableValue("updateTime"), EncodableValue(TO_MILLISECONDS(now.time_since_epoch()))},
+      {EncodableValue("bufferedPosition"), EncodableValue(int64_t{0})},
+      {EncodableValue("errorCode"), EncodableValue(hresult)},
+      {EncodableValue("errorMessage"), EncodableValue(message)},
+    };
+    event_sink_->Success(event);
+  }
 
   void AudioPlayer::broadcastState() {
     try {
