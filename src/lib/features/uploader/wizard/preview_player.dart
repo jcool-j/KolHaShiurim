@@ -28,6 +28,7 @@ class PreviewPlayer extends StatefulWidget {
     this.onDuration,
     this.readOnlyFile = false,
     this.beforeOpenFile,
+    this.onPlaybackFailure,
   });
 
   final File file;
@@ -39,6 +40,9 @@ class PreviewPlayer extends StatefulWidget {
   /// Optional final path validation immediately before passing the file to
   /// the player. A failed check must not open the path.
   final Future<bool> Function()? beforeOpenFile;
+
+  /// Reports a diagnostic category without including the file path.
+  final ValueChanged<String>? onPlaybackFailure;
 
   /// Called with the real length of the file once it is known.
   final ValueChanged<Duration?>? onDuration;
@@ -62,23 +66,43 @@ class _PreviewPlayerState extends State<PreviewPlayer> {
   @override
   void initState() {
     super.initState();
-    _errorSub = _player.errorStream.listen((_) => _showPlaybackError());
+    _errorSub = _player.errorStream.listen(_showPlaybackError);
     unawaited(_load());
   }
 
-  void _showPlaybackError() {
+  String _decoderDiagnostic(int code, String? message) {
+    // Keep the native source of the failure, not the platform message, which
+    // may contain a path. HRESULT stays signed for comparison with WinRT.
+    final origin = switch (message) {
+      String value when value.startsWith('MediaFailed: ') => ' [MediaFailed]',
+      String value when value.startsWith('ItemFailed: ') => ' [ItemFailed]',
+      _ => '',
+    };
+    return 'decoder error ($code)$origin';
+  }
+
+  void _showPlaybackError(Object failure) {
     if (!mounted || _error != null) return;
+    widget.onPlaybackFailure?.call(switch (failure) {
+      PlayerException(:final code, :final message) => _decoderDiagnostic(
+        code,
+        message,
+      ),
+      TimeoutException() => 'timed out waiting for the decoder',
+      String() => failure,
+      _ => failure.runtimeType.toString(),
+    });
     setState(() => _error = 'לא ניתן לנגן את הקובץ');
-    if (widget.readOnlyFile && _player.playing) {
-      unawaited(_player.pause().catchError((Object _) {}));
+    if (widget.readOnlyFile) {
+      unawaited(_player.stop().catchError((Object _) {}));
     }
   }
 
   Future<void> _runControl(Future<void> Function() action) async {
     try {
       await action();
-    } catch (_) {
-      _showPlaybackError();
+    } catch (error) {
+      _showPlaybackError(error);
     }
   }
 
@@ -148,7 +172,7 @@ class _PreviewPlayerState extends State<PreviewPlayer> {
       }
       final beforeOpenFile = widget.beforeOpenFile;
       if (beforeOpenFile != null && !await beforeOpenFile()) {
-        if (loadId == _loadId) _showPlaybackError();
+        if (loadId == _loadId) _showPlaybackError('access check failed');
         return;
       }
       if (!mounted || loadId != _loadId) return;
@@ -156,9 +180,16 @@ class _PreviewPlayerState extends State<PreviewPlayer> {
       final loaded = await (readOnly
           ? opening.timeout(const Duration(seconds: 15))
           : opening);
-      if (!mounted || loadId != _loadId) return;
+      if (!mounted || loadId != _loadId || _error != null) return;
+      final playbackError = _player.playbackEvent.errorCode;
+      if (playbackError != null) {
+        _showPlaybackError(
+          _decoderDiagnostic(playbackError, _player.playbackEvent.errorMessage),
+        );
+        return;
+      }
       await _player.setSpeed(_speed);
-      if (!mounted || loadId != _loadId) return;
+      if (!mounted || loadId != _loadId || _error != null) return;
       var known = _wavDuration ?? loaded;
       if (!readOnly && (known == null || known <= Duration.zero)) {
         // The player gave no length (common for MP3 without a length header
@@ -168,9 +199,9 @@ class _PreviewPlayerState extends State<PreviewPlayer> {
         _probedDuration = known;
       }
       widget.onDuration?.call(known);
-      if (mounted) setState(() => _ready = true);
-    } catch (_) {
-      if (loadId == _loadId) _showPlaybackError();
+      if (mounted && _error == null) setState(() => _ready = true);
+    } catch (error) {
+      if (loadId == _loadId) _showPlaybackError(error);
     }
   }
 
@@ -195,6 +226,13 @@ class _PreviewPlayerState extends State<PreviewPlayer> {
     unawaited(_errorSub?.cancel());
     unawaited(_releasePlayer().catchError((Object _) {}));
     super.dispose();
+  }
+
+  static const _speeds = [0.75, 1.0, 1.25, 1.5, 2.0];
+
+  void _setSpeed(double speed) {
+    setState(() => _speed = speed);
+    unawaited(_runControl(() => _player.setSpeed(speed)));
   }
 
   @override
@@ -271,7 +309,7 @@ class _PreviewPlayerState extends State<PreviewPlayer> {
                     } else {
                       final beforeOpenFile = widget.beforeOpenFile;
                       if (beforeOpenFile != null && !await beforeOpenFile()) {
-                        _showPlaybackError();
+                        _showPlaybackError('access check failed');
                         return;
                       }
                       if (!mounted) return;
@@ -307,22 +345,41 @@ class _PreviewPlayerState extends State<PreviewPlayer> {
             const SizedBox(width: 16),
             const Text('מהירות:'),
             const SizedBox(width: 8),
-            DropdownButton<double>(
-              value: _speed,
-              items: const [0.75, 1.0, 1.25, 1.5, 2.0]
-                  .map(
-                    (s) => DropdownMenuItem<double>(
-                      value: s,
-                      child: Text('${s}x'),
+            // A DropdownButton pushes a route, which intentionally closes a
+            // managed preview on navigation away. This menu stays in place.
+            if (widget.readOnlyFile)
+              MenuAnchor(
+                alignmentOffset: const Offset(0, 4),
+                menuChildren: [
+                  for (final speed in _speeds)
+                    MenuItemButton(
+                      onPressed: () => _setSpeed(speed),
+                      child: Text('${speed}x'),
                     ),
-                  )
-                  .toList(),
-              onChanged: (s) {
-                if (s == null) return;
-                setState(() => _speed = s);
-                unawaited(_runControl(() => _player.setSpeed(s)));
-              },
-            ),
+                ],
+                builder: (context, controller, child) => TextButton.icon(
+                  onPressed: () => controller.isOpen
+                      ? controller.close()
+                      : controller.open(),
+                  icon: const Icon(Icons.arrow_drop_down),
+                  label: Text('${_speed}x'),
+                ),
+              )
+            else
+              DropdownButton<double>(
+                value: _speed,
+                items: _speeds
+                    .map(
+                      (s) => DropdownMenuItem<double>(
+                        value: s,
+                        child: Text('${s}x'),
+                      ),
+                    )
+                    .toList(),
+                onChanged: (speed) {
+                  if (speed != null) _setSpeed(speed);
+                },
+              ),
           ],
         ),
       ],

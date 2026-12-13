@@ -18,10 +18,15 @@ class VolumeIdNotFoundException implements Exception {
 
 /// A failed VolumeID run. Keep its output available for diagnostic logs.
 class VolumeIdProcessException implements Exception {
-  const VolumeIdProcessException(this.reason, this.result);
+  const VolumeIdProcessException(
+    this.reason,
+    this.result, {
+    this.executablePath,
+  });
 
   final VolumeIdFailureReason reason;
   final ProcessResult result;
+  final String? executablePath;
 
   @override
   String toString() =>
@@ -78,7 +83,7 @@ Future<String?> findVolumeIdExecutable({
   for (final directory in searchDirectories) {
     final trimmed = directory.trim().replaceAll(RegExp(r'^"|"$'), '');
     if (trimmed.isEmpty) continue;
-    final candidate = File(p.join(trimmed, 'Volumeid.exe'));
+    final candidate = File(p.absolute(trimmed, 'Volumeid.exe'));
     if (await candidate.exists() && await candidate.length() > 0) {
       return candidate.path;
     }
@@ -252,7 +257,11 @@ class DeviceService {
 
       final failure = classifyVolumeIdFailure(result);
       if (failure != null) {
-        throw VolumeIdProcessException(failure, result);
+        throw VolumeIdProcessException(
+          failure,
+          result,
+          executablePath: volumeIdPath,
+        );
       }
 
       _logService.logUserActivity('Serial changed successfully.');
