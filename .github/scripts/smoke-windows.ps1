@@ -71,20 +71,49 @@ function Assert-DatabaseLocation {
 Add-Type -TypeDefinition @'
 using System;
 using System.Runtime.InteropServices;
+using System.Text;
 public static class SmokeWindow {
     [DllImport("user32.dll", EntryPoint = "PostMessageW", ExactSpelling = true, SetLastError = true)]
     public static extern bool PostMessage(IntPtr window, uint message, IntPtr wParam, IntPtr lParam);
+
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, ExactSpelling = true)]
+    public static extern uint GetLongPathNameW(string path, StringBuilder buffer, uint capacity);
 }
 '@
+
+function Get-ComparableShortcutPath {
+  param([string] $Path)
+  if ([string]::IsNullOrWhiteSpace($Path)) { return '' }
+  # Shell link getters and the install command can name the same path using
+  # different casing, environment variables, or DOS short names.
+  $expanded = [Environment]::ExpandEnvironmentVariables($Path)
+  if (-not [IO.Path]::IsPathFullyQualified($expanded)) { return '' }
+  $full = [IO.Path]::TrimEndingDirectorySeparator([IO.Path]::GetFullPath($expanded))
+  $size = [SmokeWindow]::GetLongPathNameW($full, $null, 0)
+  if ($size -eq 0) { return $full }
+  $long = [Text.StringBuilder]::new([int]$size)
+  $length = [SmokeWindow]::GetLongPathNameW($full, $long, $size)
+  if ($length -eq 0 -or $length -ge $size) { return $full }
+  return [IO.Path]::TrimEndingDirectorySeparator($long.ToString())
+}
 
 if ($ManagerShortcut) {
   $ManagerShortcut = (Resolve-Path -LiteralPath $ManagerShortcut).Path
   $shell = New-Object -ComObject WScript.Shell
   $shortcut = $shell.CreateShortcut($ManagerShortcut)
   $expectedTarget = Join-Path $PackageRoot 'kol_hashiurim.exe'
-  if ($shortcut.TargetPath -ne $expectedTarget -or $shortcut.Arguments -or
-      $shortcut.WorkingDirectory -ne $PackageRoot) {
-    throw 'The installed desktop shortcut does not launch the packaged manager normally.'
+  $target = [string]$shortcut.TargetPath
+  $arguments = [string]$shortcut.Arguments
+  $workingDirectory = [string]$shortcut.WorkingDirectory
+  $targetMatches = [string]::Equals(
+    (Get-ComparableShortcutPath $target), (Get-ComparableShortcutPath $expectedTarget),
+    [StringComparison]::OrdinalIgnoreCase)
+  $workingDirectoryMatches = [string]::Equals(
+    (Get-ComparableShortcutPath $workingDirectory), (Get-ComparableShortcutPath $PackageRoot),
+    [StringComparison]::OrdinalIgnoreCase)
+  $hasArguments = -not [string]::IsNullOrEmpty($arguments)
+  if (-not $targetMatches -or $hasArguments -or -not $workingDirectoryMatches) {
+    throw "Installed Manager shortcut mismatch: targetMatches=$targetMatches, hasArguments=$hasArguments, workingDirectoryMatches=$workingDirectoryMatches. Target=[$target] (expected [$expectedTarget]); arguments=[$arguments]; working directory=[$workingDirectory] (expected [$PackageRoot])."
   }
 }
 
