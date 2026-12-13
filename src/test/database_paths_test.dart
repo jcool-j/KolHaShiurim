@@ -136,4 +136,73 @@ void main() {
     expect(await data.exists(), isFalse);
     expect(await wal.readAsString(), 'uncheckpointed data');
   });
+  test(
+    'existing-only mode does not prepare a new database directory',
+    () async {
+      await expectLater(
+        resolveWindowsDatabaseFile(
+          documents: documents,
+          localAppData: localAppData,
+          requireExisting: true,
+        ),
+        throwsA(isA<FileSystemException>()),
+      );
+      expect(await data.exists(), isFalse);
+    },
+  );
+
+  test('rejects a directory in place of a SQLite sidecar', () async {
+    await current.writeAsString('unchanged database fixture');
+    final sidecar = await Directory('${current.path}-journal').create();
+    await expectLater(resolve(), throwsA(isA<FileSystemException>()));
+    expect(await sidecar.exists(), isTrue);
+    expect(await data.exists(), isFalse);
+  });
+
+  final symlinkSkip = Platform.isWindows
+      ? 'Creating test symlinks needs optional Windows privileges'
+      : false;
+  test('permits redirection of the configured Documents directory', () async {
+    await legacy.writeAsString('legacy');
+    final alias = await Link(
+      p.join(root.path, 'Documents'),
+    ).create(documents.path);
+    final selected = await resolveWindowsDatabaseFile(
+      documents: Directory(alias.path),
+      localAppData: localAppData,
+    );
+    expect(
+      await FileSystemEntity.identical(selected.path, legacy.path),
+      isTrue,
+    );
+  }, skip: symlinkSkip);
+
+  for (final appRoot in [true, false]) {
+    test(
+      'rejects a redirected local app-owned folder (app root=$appRoot)',
+      () async {
+        final redirected = await Directory(p.join(root.path, 'other')).create();
+        final path = appRoot ? data.parent.path : data.path;
+        await Link(path).create(redirected.path, recursive: true);
+        await expectLater(resolve(), throwsA(isA<FileSystemException>()));
+        expect(await redirected.list().isEmpty, isTrue);
+      },
+      skip: symlinkSkip,
+    );
+  }
+
+  for (final suffix in ['', '-wal', '-shm', '-journal']) {
+    test('rejects redirects for the SQLite file family ($suffix)', () async {
+      final fixture = await File(
+        p.join(root.path, 'unrelated'),
+      ).writeAsString('read-only fixture');
+      await data.create(recursive: true);
+      if (suffix.isNotEmpty) {
+        await local.writeAsString('local database fixture');
+      }
+      await Link('${local.path}$suffix').create(fixture.path);
+      await expectLater(resolve(), throwsA(isA<FileSystemException>()));
+      expect(await fixture.readAsString(), 'read-only fixture');
+    }, skip: symlinkSkip);
+  }
 }
