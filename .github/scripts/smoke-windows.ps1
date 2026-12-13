@@ -71,6 +71,7 @@ function Assert-DatabaseLocation {
 Add-Type -TypeDefinition @'
 using System;
 using System.Runtime.InteropServices;
+using System.Runtime.InteropServices.ComTypes;
 using System.Text;
 public static class SmokeWindow {
     [DllImport("user32.dll", EntryPoint = "PostMessageW", ExactSpelling = true, SetLastError = true)]
@@ -78,6 +79,66 @@ public static class SmokeWindow {
 
     [DllImport("kernel32.dll", CharSet = CharSet.Unicode, ExactSpelling = true)]
     public static extern uint GetLongPathNameW(string path, StringBuilder buffer, uint capacity);
+}
+
+public sealed class SmokeShortcut {
+    private const int ReadOnly = 0;
+    private const uint RawPath = 4;
+    private const int BufferSize = 32768;
+
+    // IShellLinkW vtable prefix, through GetArguments. Keep the unused slots
+    // in order so reads dispatch to the corresponding Windows API methods.
+    [ComImport, Guid("000214F9-0000-0000-C000-000000000046")]
+    [InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+    private interface IShellLinkW {
+        [PreserveSig] int GetPath([Out, MarshalAs(UnmanagedType.LPWStr)] StringBuilder output,
+                                  int count, IntPtr findData, uint flags);
+        [PreserveSig] int GetIDList(out IntPtr pidl);
+        [PreserveSig] int SetIDList(IntPtr pidl);
+        [PreserveSig] int GetDescription([Out, MarshalAs(UnmanagedType.LPWStr)] StringBuilder output,
+                                         int count);
+        [PreserveSig] int SetDescription([MarshalAs(UnmanagedType.LPWStr)] string description);
+        [PreserveSig] int GetWorkingDirectory([Out, MarshalAs(UnmanagedType.LPWStr)] StringBuilder output,
+                                              int count);
+        [PreserveSig] int SetWorkingDirectory([MarshalAs(UnmanagedType.LPWStr)] string directory);
+        [PreserveSig] int GetArguments([Out, MarshalAs(UnmanagedType.LPWStr)] StringBuilder output,
+                                       int count);
+    }
+
+    private SmokeShortcut(string target, string arguments, string workingDirectory) {
+        TargetPath = target;
+        Arguments = arguments;
+        WorkingDirectory = workingDirectory;
+    }
+
+    public string TargetPath { get; private set; }
+    public string Arguments { get; private set; }
+    public string WorkingDirectory { get; private set; }
+
+    public static SmokeShortcut Read(string path) {
+        var clsid = new Guid("00021401-0000-0000-C000-000000000046");
+        object instance = Activator.CreateInstance(Type.GetTypeFromCLSID(clsid, true));
+        try {
+            // Load this existing file explicitly. Do not ask the shell to
+            // resolve, repair, or save the shortcut as part of inspection.
+            ((IPersistFile)instance).Load(path, ReadOnly);
+            var link = (IShellLinkW)instance;
+            var target = new StringBuilder(BufferSize);
+            var arguments = new StringBuilder(BufferSize);
+            var directory = new StringBuilder(BufferSize);
+            int targetResult = link.GetPath(target, target.Capacity, IntPtr.Zero, RawPath);
+            int argumentsResult = link.GetArguments(arguments, arguments.Capacity);
+            int directoryResult = link.GetWorkingDirectory(directory, directory.Capacity);
+            if (targetResult != 0 || argumentsResult < 0 || directoryResult < 0) {
+                throw new InvalidOperationException(string.Format(
+                    "Shell link getters: GetPath=0x{0:X8}, GetArguments=0x{1:X8}, GetWorkingDirectory=0x{2:X8}.",
+                    targetResult, argumentsResult, directoryResult));
+            }
+            return new SmokeShortcut(target.ToString(), arguments.ToString(), directory.ToString());
+        } finally {
+            Marshal.FinalReleaseComObject(instance);
+        }
+    }
 }
 '@
 
@@ -98,9 +159,17 @@ function Get-ComparableShortcutPath {
 }
 
 if ($ManagerShortcut) {
-  $ManagerShortcut = (Resolve-Path -LiteralPath $ManagerShortcut).Path
-  $shell = New-Object -ComObject WScript.Shell
-  $shortcut = $shell.CreateShortcut($ManagerShortcut)
+  $shortcutFile = Get-Item -LiteralPath $ManagerShortcut
+  if ($shortcutFile.PSIsContainer -or $shortcutFile.Extension -ne '.lnk' -or
+      $shortcutFile.Length -eq 0) {
+    throw "Expected a nonempty installed Manager .lnk file at [$ManagerShortcut]."
+  }
+  $ManagerShortcut = $shortcutFile.FullName
+  try {
+    $shortcut = [SmokeShortcut]::Read($ManagerShortcut)
+  } catch {
+    throw "Could not read installed Manager shortcut [$ManagerShortcut] ($($shortcutFile.Length) bytes): $($_.Exception.GetBaseException().Message)"
+  }
   $expectedTarget = Join-Path $PackageRoot 'kol_hashiurim.exe'
   $target = [string]$shortcut.TargetPath
   $arguments = [string]$shortcut.Arguments
@@ -113,7 +182,7 @@ if ($ManagerShortcut) {
     [StringComparison]::OrdinalIgnoreCase)
   $hasArguments = -not [string]::IsNullOrEmpty($arguments)
   if (-not $targetMatches -or $hasArguments -or -not $workingDirectoryMatches) {
-    throw "Installed Manager shortcut mismatch: targetMatches=$targetMatches, hasArguments=$hasArguments, workingDirectoryMatches=$workingDirectoryMatches. Target=[$target] (expected [$expectedTarget]); arguments=[$arguments]; working directory=[$workingDirectory] (expected [$PackageRoot])."
+    throw "Installed Manager shortcut [$ManagerShortcut] mismatch: targetMatches=$targetMatches, hasArguments=$hasArguments, workingDirectoryMatches=$workingDirectoryMatches. Target=[$target] (expected [$expectedTarget]); arguments=[$arguments]; working directory=[$workingDirectory] (expected [$PackageRoot])."
   }
 }
 
