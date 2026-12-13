@@ -8,64 +8,23 @@
 
 namespace {
 
-// Finds the top-level Flutter window of an already-running instance of this
-// executable. The window title is set from Dart ("קול השיעורים") after
-// startup, so matching the compile-time title never finds the window; match
-// the owning process's executable name instead (#43).
-struct ExistingWindowSearch {
-  DWORD currentPid;
-  const wchar_t* exeName;
-  HWND result;
-};
-
-BOOL CALLBACK FindExistingWindowProc(HWND hwnd, LPARAM lParam) {
-  ExistingWindowSearch* search =
-      reinterpret_cast<ExistingWindowSearch*>(lParam);
-  wchar_t className[256];
-  if (GetClassNameW(hwnd, className, 256) == 0 ||
-      wcscmp(className, L"FLUTTER_RUNNER_WIN32_WINDOW") != 0) {
-    return TRUE;
+// The class is manager-only and independent of the translated title. Looking
+// it up by class doesn't require opening a potentially elevated process.
+bool FocusExistingInstance() {
+  // A second launch can arrive while the first is registering its window.
+  for (int attempt = 0; attempt < 20; ++attempt) {
+    HWND window = FindWindowW(kManagerWindowClassName, nullptr);
+    if (window != nullptr) {
+      if (!ShowWindowAsync(window, IsIconic(window) ? SW_RESTORE : SW_SHOW)) {
+        return false;
+      }
+      // Visibility is requested even if Windows denies foreground activation.
+      SetForegroundWindow(window);
+      return true;
+    }
+    Sleep(100);
   }
-  DWORD pid = 0;
-  GetWindowThreadProcessId(hwnd, &pid);
-  if (pid == 0 || pid == search->currentPid) {
-    return TRUE;
-  }
-  HANDLE process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid);
-  if (process == NULL) {
-    return TRUE;
-  }
-  wchar_t imagePath[MAX_PATH];
-  DWORD imagePathSize = MAX_PATH;
-  bool matches = false;
-  if (QueryFullProcessImageNameW(process, 0, imagePath, &imagePathSize)) {
-    const wchar_t* baseName = wcsrchr(imagePath, L'\\');
-    baseName = baseName != NULL ? baseName + 1 : imagePath;
-    matches = _wcsicmp(baseName, search->exeName) == 0;
-  }
-  CloseHandle(process);
-  if (matches) {
-    search->result = hwnd;
-    return FALSE;
-  }
-  return TRUE;
-}
-
-// Brings the window of the already-running instance of this executable to the
-// foreground. Does nothing when no such window exists.
-void FocusExistingInstance(const wchar_t* exeName) {
-  ExistingWindowSearch search{GetCurrentProcessId(), exeName, NULL};
-  EnumWindows(FindExistingWindowProc, reinterpret_cast<LPARAM>(&search));
-  if (search.result == NULL) {
-    return;
-  }
-  if (IsIconic(search.result)) {
-    ShowWindow(search.result, SW_RESTORE);
-  } else {
-    // Shows a hidden (tray) window without disturbing a fullscreen kiosk.
-    ShowWindow(search.result, SW_SHOW);
-  }
-  SetForegroundWindow(search.result);
+  return false;
 }
 
 }  // namespace
@@ -90,8 +49,13 @@ int APIENTRY wWinMain(_In_ HINSTANCE instance, _In_opt_ HINSTANCE prev,
     if (relaunch) Sleep(200);
   }
   if (already_running) {
-    FocusExistingInstance(L"kol_hashiurim.exe");
-    return EXIT_FAILURE;
+    // Silent launches are used by Windows Startup and must not reveal the
+    // manager. A timed-out elevation relaunch must not activate the old copy.
+    const auto arguments = GetCommandLineArguments();
+    for (const auto& argument : arguments) {
+      if (argument == "--silent" || argument == "-s") return EXIT_SUCCESS;
+    }
+    return !relaunch && FocusExistingInstance() ? EXIT_SUCCESS : EXIT_FAILURE;
   }
 
   // Attach to console when present (e.g., 'flutter run') or create a

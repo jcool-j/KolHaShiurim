@@ -5,6 +5,8 @@ import 'package:drift/native.dart';
 import 'package:path_provider/path_provider.dart';
 import 'package:path/path.dart' as p;
 import 'package:kol_hashiurim/utils/safe_subfolder.dart';
+
+import 'database_paths.dart';
 part 'tables.dart';
 part 'database.g.dart';
 
@@ -411,14 +413,24 @@ class UserPermissionInfo {
 
 LazyDatabase _openConnection([Directory? directory]) {
   return LazyDatabase(() async {
-    final dbFolder = directory ?? await getApplicationDocumentsDirectory();
-    final currentFile = File(p.join(dbFolder.path, 'kol_hashiurim.sqlite'));
-    final legacyFile = File(p.join(dbFolder.path, 'torah_shiurim.sqlite'));
-    // Open the old file in place, so SQLite also sees any uncheckpointed WAL.
-    // Once the current file exists, keep using it rather than replacing data.
-    var file = currentFile;
-    if (!await currentFile.exists() && await legacyFile.exists()) {
-      file = legacyFile;
+    final documents = directory ?? await getApplicationDocumentsDirectory();
+    final File file;
+    if (directory == null && Platform.isWindows) {
+      final localAppData = Platform.environment['LOCALAPPDATA'];
+      if (localAppData == null || !p.isAbsolute(localAppData)) {
+        throw FileSystemException('Windows LocalAppData is unavailable.');
+      }
+      file = await resolveWindowsDatabaseFile(
+        documents: documents,
+        localAppData: Directory(localAppData),
+      );
+    } else {
+      // Keep the existing behavior for other platforms and custom test paths.
+      final currentFile = File(p.join(documents.path, databaseName));
+      final legacyFile = File(p.join(documents.path, legacyDatabaseName));
+      file = !await currentFile.exists() && await legacyFile.exists()
+          ? legacyFile
+          : currentFile;
     }
     return NativeDatabase(
       file,

@@ -44,7 +44,8 @@ class _ScanScreenState extends ConsumerState<ScanScreen> {
         error = switch (result) {
           PasswordSignInStatus.signedIn => null,
           PasswordSignInStatus.invalidCredentials =>
-            'שם המשתמש או הסיסמה שגויים.',
+            'לא ניתן להתחבר. בדוק את שם המשתמש והסיסמה. '
+            'אם הפרטים נכונים, ייתכן שהחשבון הושהה. פנה למנהל המערכת.',
           PasswordSignInStatus.registeredDeviceRequired =>
             'חבר את ההתקן המורשה המשויך לחשבון ונסה שוב.',
           PasswordSignInStatus.deviceScanFailed =>

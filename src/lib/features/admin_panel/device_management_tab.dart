@@ -7,7 +7,9 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:kol_hashiurim/core/database/database.dart';
 import 'package:kol_hashiurim/core/providers/providers.dart';
 import 'package:kol_hashiurim/models/device_info.dart';
+import 'package:kol_hashiurim/services/device_service.dart';
 import 'package:kol_hashiurim/services/log_service.dart';
+import 'package:kol_hashiurim/tray/admin_elevation.dart';
 import 'package:path/path.dart' as p;
 
 /// Opens the add-device dialog with [userId] already selected, so adding a
@@ -173,6 +175,7 @@ class __DeviceDialogState extends ConsumerState<_DeviceDialog> {
   String? _mountPath;
   bool _isLoading = false;
   bool _isChangingSerial = false;
+  String? _serialChangeError;
   late bool _restrictSourcePath;
   late bool _isDisabled;
   late final LogService _logService;
@@ -328,7 +331,10 @@ class __DeviceDialogState extends ConsumerState<_DeviceDialog> {
   }
 
   Future<void> _changeDeviceSerial() async {
-    setState(() => _isChangingSerial = true);
+    setState(() {
+      _isChangingSerial = true;
+      _serialChangeError = null;
+    });
     final db = ref.read(databaseProvider);
     final oldSerial = _serialController.text;
     // The new serial must be free before the drive is touched.
@@ -398,19 +404,16 @@ class __DeviceDialogState extends ConsumerState<_DeviceDialog> {
         st,
       );
       if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(
-            content: Text(
-              driveChanged
-                  ? 'המספר הסידורי של הכונן הוחלף מ-$oldSerial ל-$newSerial, '
-                        'אבל עדכון הרשומה במערכת נכשל. יש לעדכן ידנית את ההתקן '
-                        'למספר $newSerial.'
-                  : 'שגיאה בשינוי המספר הסידורי. וודא שיש הרשאות מנהל.',
-            ),
-            backgroundColor: Colors.red,
-            duration: const Duration(seconds: 10),
-          ),
-        );
+        setState(() {
+          _serialChangeError = driveChanged
+              ? 'המספר הסידורי של הכונן הוחלף מ-$oldSerial ל-$newSerial, '
+                    'אבל עדכון הרשומה במערכת נכשל. יש לעדכן ידנית את ההתקן '
+                    'למספר $newSerial.'
+              : serialChangeFailureMessage(
+                  e,
+                  runningAsAdmin: isRunningAsAdmin(),
+                );
+        });
       }
     } finally {
       if (mounted) {
@@ -590,6 +593,19 @@ class __DeviceDialogState extends ConsumerState<_DeviceDialog> {
                     onPressed: _isChangingSerial ? null : _changeDeviceSerial,
                   ),
                 ),
+              if (_serialChangeError case final message?)
+                Padding(
+                  padding: const EdgeInsets.only(top: 8),
+                  child: Semantics(
+                    liveRegion: true,
+                    child: Text(
+                      message,
+                      style: TextStyle(
+                        color: Theme.of(context).colorScheme.error,
+                      ),
+                    ),
+                  ),
+                ),
               const SizedBox(height: 16),
               TextFormField(
                 controller: _sourcePathController,
@@ -674,4 +690,22 @@ String serialAlreadyTakenMessage(String? userName) {
       : 'המשתמש $userName';
   return 'המספר הסידורי כבר מזוהה במערכת עם $who. '
       'מחק אותו תחילה ואז הגדר מחדש כאן.';
+}
+
+/// Keep support instructions specific to the known cause; don't show raw
+/// process output or claim that every VolumeID failure is due to elevation.
+String serialChangeFailureMessage(
+  Object error, {
+  required bool runningAsAdmin,
+}) {
+  if (error is VolumeIdNotFoundException) {
+    return 'לא נמצא Volumeid.exe. הורד את VolumeID מאתר Microsoft Sysinternals '
+        'והצב את Volumeid.exe לצד kol_hashiurim.exe או בתיקייה שנמצאת ב-PATH.';
+  }
+  if (!runningAsAdmin) {
+    return 'שינוי מספר סידורי דורש הרשאות מנהל. לחץ לחיצה ימנית על סמל '
+        'התוכנה במגש המערכת ובחר "יציאה". לאחר מכן לחץ לחיצה ימנית על '
+        'קיצור הדרך של תוכנת הניהול ובחר "הפעל כמנהל".';
+  }
+  return 'שינוי המספר הסידורי נכשל. בדוק שההתקן מחובר וחפש פרטים ביומן.';
 }

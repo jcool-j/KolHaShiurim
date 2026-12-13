@@ -7,7 +7,9 @@ import 'package:kol_hashiurim/core/app_mode.dart';
 import 'package:kol_hashiurim/core/database/database.dart';
 import 'package:kol_hashiurim/core/providers/providers.dart';
 import 'package:kol_hashiurim/core/router/router.dart';
+import 'package:kol_hashiurim/features/uploader/scan_screen.dart';
 import 'package:kol_hashiurim/features/uploader/wizard/upload_wizard_screen.dart';
+import 'package:kol_hashiurim/features/waiting_room/waiting_room_providers.dart';
 import 'package:kol_hashiurim/models/app_user.dart';
 import 'package:kol_hashiurim/models/device_info.dart';
 import 'package:kol_hashiurim/services/password_verifier.dart';
@@ -19,6 +21,19 @@ class _PasswordSession extends AuthStateNotifier {
   _PasswordSession(super.ref, User user) : super(enableDevicePolling: false) {
     state = AppUserState.user(user: user);
   }
+}
+
+// Let the widget test wait for the real database lookup and password check.
+class _ObservedSignIn extends AuthStateNotifier {
+  _ObservedSignIn(super.ref) : super(enableDevicePolling: false);
+
+  late Future<PasswordSignInStatus> attempt;
+
+  @override
+  Future<PasswordSignInStatus> signInWithPassword(
+    String username,
+    String password,
+  ) => attempt = super.signInWithPassword(username, password);
 }
 
 void main() {
@@ -134,6 +149,64 @@ void main() {
       );
     },
   );
+
+  testWidgets('failed uploader sign-ins share the same suspension guidance', (
+    tester,
+  ) async {
+    final container = ProviderContainer(
+      overrides: [
+        appModeProvider.overrideWithValue(AppMode.uploader),
+        databaseProvider.overrideWithValue(database),
+        logServiceProvider.overrideWithValue(TestLogService()),
+        authStateProvider.overrideWith(_ObservedSignIn.new),
+        waitingRoomAvailabilityProvider.overrideWith(
+          (_) => Stream.value((enabled: false, reviewerEnabled: false)),
+        ),
+      ],
+    );
+    addTearDown(container.dispose);
+    final auth = container.read(authStateProvider.notifier) as _ObservedSignIn;
+    await tester.runAsync(() => setSignIn(SignInMethod.passwordOnly));
+    await tester.pumpWidget(
+      UncontrolledProviderScope(
+        container: container,
+        child: const MaterialApp(
+          home: Directionality(
+            textDirection: TextDirection.rtl,
+            child: ScanScreen(),
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    Future<void> expectGenericFailure(String username, String candidate) async {
+      await tester.enterText(find.byType(TextFormField).at(0), username);
+      await tester.enterText(find.byType(TextFormField).at(1), candidate);
+      final status = await tester.runAsync(() async {
+        await tester.tap(find.text('התחבר עם שם משתמש וסיסמה'));
+        return auth.attempt;
+      });
+      await tester.pumpAndSettle();
+      expect(status, PasswordSignInStatus.invalidCredentials);
+      expect(container.read(authStateProvider).isLoggedOut, isTrue);
+      expect(
+        find.text(
+          'לא ניתן להתחבר. בדוק את שם המשתמש והסיסמה. '
+          'אם הפרטים נכונים, ייתכן שהחשבון הושהה. פנה למנהל המערכת.',
+        ),
+        findsOneWidget,
+      );
+    }
+
+    await expectGenericFailure('recorder', 'wrong');
+    await expectGenericFailure('unknown', password);
+    await tester.runAsync(
+      () => setSignIn(SignInMethod.passwordOnly, disabled: true),
+    );
+    await expectGenericFailure('recorder', password);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
 
   test(
     'combined sign-in needs a connected, enabled device assigned to the account',

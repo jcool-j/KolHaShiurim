@@ -27,7 +27,7 @@ void main() {
       ),
     ]);
     expect(roots.single.relativePath, '');
-    expect(roots.single.absolutePath, '/base/A');
+    expect(roots.single.absolutePath, path.normalize('/base/A'));
   });
 
   test('manageableRootsFor maps each specific path to a root', () {
@@ -44,6 +44,31 @@ void main() {
       ),
     ]);
     expect(roots.map((r) => r.relativePath), ['weekly', 'special/shabbat']);
-    expect(roots.last.absolutePath, path.normalize(path.join('/base/A', 'special/shabbat')));
+    expect(
+      roots.last.absolutePath,
+      path.normalize(path.join('/base/A', 'special/shabbat')),
+    );
+  });
+
+  test('blank or invalid stored restrictions never grant the base folder', () {
+    final roots = manageableRootsFor([
+      UserPermissionInfo(
+        rabbi: rabbi(1, 'A'),
+        specificPaths: const ['.', '  '],
+        canManageFiles: true,
+      ),
+    ]);
+    expect(roots, isEmpty);
+  });
+
+  test('the database-wide grant marker exposes the base folder', () {
+    final roots = manageableRootsFor([
+      UserPermissionInfo(
+        rabbi: rabbi(1, 'A'),
+        specificPaths: const [null],
+        canManageFiles: true,
+      ),
+    ]);
+    expect(roots.single.relativePath, isEmpty);
   });
 }

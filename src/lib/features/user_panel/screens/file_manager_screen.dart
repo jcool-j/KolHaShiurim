@@ -4,6 +4,10 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:kol_hashiurim/core/database/database.dart';
 import 'package:kol_hashiurim/core/providers/providers.dart';
+import 'package:kol_hashiurim/models/app_user.dart';
+import 'package:kol_hashiurim/utils/file_name_sanitizer.dart';
+import 'package:kol_hashiurim/utils/managed_path_operations.dart';
+import 'package:kol_hashiurim/features/user_panel/providers/user_panel_providers.dart';
 import 'package:path/path.dart' as p;
 import 'package:kol_hashiurim/utils/safe_subfolder.dart';
 
@@ -11,12 +15,12 @@ import 'package:kol_hashiurim/utils/safe_subfolder.dart';
 class ManageableRoot {
   final Rabbi rabbi;
   final String relativePath; // '' means the rabbi's base folder
-  const ManageableRoot({required this.rabbi, required this.relativePath});
+  const ManageableRoot._({required this.rabbi, required this.relativePath});
 
-  /// Never leaves the rabbi's folder, even when the stored subfolder is bad.
-  String get absolutePath => relativePath.isEmpty
-      ? rabbi.targetPath
-      : (joinInside(rabbi.targetPath, relativePath) ?? rabbi.targetPath);
+  String get absolutePath =>
+      p.normalize(p.join(rabbi.targetPath, relativePath));
+
+  String get identity => '${rabbi.id}:$absolutePath';
 
   String get label =>
       relativePath.isEmpty ? rabbi.name : '${rabbi.name} / $relativePath';
@@ -27,27 +31,52 @@ List<ManageableRoot> manageableRootsFor(List<UserPermissionInfo> permissions) {
   final roots = <ManageableRoot>[];
   for (final permission in permissions) {
     if (!permission.canManageFiles) continue;
-    final specific = permission.specificPaths
-        .whereType<String>()
-        .map((s) => s.trim())
-        .where((s) => s.isNotEmpty)
-        .toList();
-    if (specific.isEmpty) {
-      roots.add(ManageableRoot(rabbi: permission.rabbi, relativePath: ''));
-    } else {
-      for (final rel in specific) {
-        roots.add(ManageableRoot(rabbi: permission.rabbi, relativePath: rel));
+    final specific = permission.specificPaths;
+    if (specific.isEmpty || (specific.length == 1 && specific.single == null)) {
+      roots.add(ManageableRoot._(rabbi: permission.rabbi, relativePath: ''));
+      continue;
+    }
+    for (final rel in specific.whereType<String>()) {
+      final clean = cleanSubfolder(rel);
+      if (clean == null ||
+          clean.isEmpty ||
+          !clean.split('/').every(_isValidManagedName)) {
+        continue;
+      }
+      final root = ManageableRoot._(
+        rabbi: permission.rabbi,
+        relativePath: clean,
+      );
+      if (p.isWithin(
+            p.normalize(permission.rabbi.targetPath),
+            root.absolutePath,
+          ) &&
+          !roots.any((entry) => entry.identity == root.identity)) {
+        roots.add(root);
       }
     }
   }
   return roots;
 }
 
+bool _isValidManagedName(String name) =>
+    !RegExp(r'[<>:"/\\|?*\x00-\x1f]').hasMatch(name) &&
+    sanitizeFileName(name) == name &&
+    !name.endsWith('.') &&
+    !name.endsWith(' ');
+
 /// File management screen for users with full read/write permission (#14):
 /// browse the permitted folders, create subfolders, rename and delete.
 class FileManagerScreen extends ConsumerStatefulWidget {
   final List<ManageableRoot> roots;
-  const FileManagerScreen({super.key, required this.roots});
+  final VoidCallback? onBack;
+  final VoidCallback? onAuthorizationLost;
+  const FileManagerScreen({
+    super.key,
+    required this.roots,
+    this.onBack,
+    this.onAuthorizationLost,
+  });
 
   @override
   ConsumerState<FileManagerScreen> createState() => _FileManagerScreenState();
@@ -59,6 +88,8 @@ class _FileManagerScreenState extends ConsumerState<FileManagerScreen> {
   List<FileSystemEntity> _entries = [];
   bool _loading = false;
   String? _error;
+  int _loadId = 0;
+  bool _authorizationLost = false;
 
   @override
   void initState() {
@@ -72,29 +103,100 @@ class _FileManagerScreenState extends ConsumerState<FileManagerScreen> {
   String get _currentDir =>
       _root == null ? '' : p.join(_root!.absolutePath, _subPath);
 
-  bool _isWithinRoot(String path) {
-    final root = p.normalize(_root!.absolutePath);
+  bool _isWithinRoot(ManageableRoot root, String path) {
     final target = p.normalize(path);
-    return target == root || p.isWithin(root, target);
+    return p.equals(target, root.absolutePath) ||
+        p.isWithin(root.absolutePath, target);
+  }
+
+  // Use the configured rabbi folder as the anchor. Below it, a resolved
+  // path must match the expected path; do not follow links into other folders.
+  bool _isDirectPath(ManageableRoot root, FileSystemEntity entity) {
+    if (!_isWithinRoot(root, entity.path)) return false;
+    try {
+      final base = p.normalize(root.rabbi.targetPath);
+      var current = p.normalize(entity.path);
+      // Check every component at and below the administrator's configured
+      // root, including junctions whose targets would resolve in the root.
+      while (true) {
+        if (!isOrdinaryManagedEntry(current)) return false;
+        if (p.equals(current, base)) break;
+        if (!p.isWithin(base, current)) return false;
+        current = p.dirname(current);
+      }
+      final resolvedBase = Directory(base).resolveSymbolicLinksSync();
+      final expected = p.normalize(
+        p.join(resolvedBase, p.relative(entity.path, from: base)),
+      );
+      return p.equals(expected, p.normalize(entity.resolveSymbolicLinksSync()));
+    } on FileSystemException {
+      return false;
+    }
+  }
+
+  Future<bool> _mayManage(ManageableRoot root) async {
+    if (!mounted || _authorizationLost || _root != root) return false;
+    final auth = ref.read(authStateProvider);
+    final userId = auth.mapOrNull(user: (session) => session.user.id);
+    List<ManageableRoot> currentRoots = const [];
+    try {
+      if (userId != null) {
+        final grants = await ref
+            .read(databaseProvider)
+            .currentUploadPermissions(userId);
+        currentRoots = manageableRootsFor(grants);
+      }
+    } catch (_) {
+      // A failed permission check must never permit access.
+    }
+    if (!mounted || _root != root || _authorizationLost) return false;
+    if (ref.read(authStateProvider) == auth &&
+        currentRoots.any((grant) => grant.identity == root.identity)) {
+      return true;
+    }
+    // Separate manager/uploader connections can leave the permission stream
+    // stale. Clear what is displayed before asking it for a fresh snapshot.
+    ++_loadId;
+    setState(() {
+      _authorizationLost = true;
+      _root = null;
+      _entries = [];
+      _loading = false;
+      _error = 'אין עוד הרשאה לניהול התיקייה.';
+    });
+    ref.invalidate(fileManagementPermissionsProvider);
+    widget.onAuthorizationLost?.call();
+    return false;
   }
 
   Future<void> _refresh() async {
-    if (_root == null) return;
+    final root = _root;
+    if (root == null) return;
+    final dir = Directory(_currentDir);
+    final loadId = ++_loadId;
     setState(() {
+      _entries = [];
       _loading = true;
       _error = null;
     });
     try {
-      final dir = Directory(_currentDir);
-      if (!await dir.exists()) {
+      final permitted = await _mayManage(root);
+      if (!mounted || loadId != _loadId) return;
+      if (!permitted || !_isDirectPath(root, dir)) {
         setState(() {
-          _entries = [];
           _loading = false;
-          _error = 'התיקייה לא נמצאה: $_currentDir';
+          _error = 'התיקייה לא נמצאה או שאינה זמינה לניהול.';
         });
         return;
       }
-      final entries = await dir.list().toList();
+      final entries = await dir
+          .list(followLinks: false)
+          .where(
+            (entity) =>
+                (entity is File || entity is Directory) &&
+                isOrdinaryManagedEntry(entity.path),
+          )
+          .toList();
       entries.sort((a, b) {
         final aIsDir = a is Directory;
         final bIsDir = b is Directory;
@@ -104,17 +206,19 @@ class _FileManagerScreenState extends ConsumerState<FileManagerScreen> {
             .toLowerCase()
             .compareTo(p.basename(b.path).toLowerCase());
       });
+      if (!mounted || loadId != _loadId) return;
       setState(() {
         _entries = entries;
         _loading = false;
       });
     } catch (e, st) {
+      if (!mounted || loadId != _loadId) return;
       ref
           .read(logServiceProvider)
-          .logError('Failed to list $_currentDir', e, st);
+          .logError('Failed to list ${dir.path}', e, st);
       setState(() {
         _loading = false;
-        _error = 'שגיאה בקריאת התיקייה: $e';
+        _error = 'שגיאה בקריאת התיקייה.';
       });
     }
   }
@@ -129,7 +233,7 @@ class _FileManagerScreenState extends ConsumerState<FileManagerScreen> {
 
   void _openFolder(Directory dir) {
     final rel = p.relative(dir.path, from: _root!.absolutePath);
-    if (!_isWithinRoot(dir.path)) return;
+    if (!_isDirectPath(_root!, dir)) return;
     setState(() => _subPath = rel == '.' ? '' : rel);
     _refresh();
   }
@@ -143,20 +247,27 @@ class _FileManagerScreenState extends ConsumerState<FileManagerScreen> {
   }
 
   Future<void> _createFolder() async {
+    final root = _root;
+    final directory = Directory(_currentDir);
+    if (root == null) return;
     final name = await _promptText(title: 'תיקייה חדשה', label: 'שם התיקייה');
-    if (name == null || name.trim().isEmpty || _root == null) return;
+    if (!mounted || name == null || name.trim().isEmpty) return;
     final logService = ref.read(logServiceProvider);
     final safeName = name.trim();
-    if (safeName.contains('/') || safeName.contains('\\')) {
-      _showMessage('שם התיקייה אינו יכול לכלול לוכסנים');
+    if (!_isValidManagedName(safeName)) {
+      _showMessage('שם התיקייה אינו חוקי');
       return;
     }
-    final newDir = Directory(p.join(_currentDir, safeName));
-    if (!_isWithinRoot(newDir.path)) return;
+    final newDir = Directory(p.join(directory.path, safeName));
+    if (!await _mayManage(root)) return;
+    if (!_isDirectPath(root, directory) || !_isWithinRoot(root, newDir.path)) {
+      _showMessage('לא ניתן לאמת הרשאה או גישה לתיקייה.');
+      return;
+    }
     try {
       await newDir.create();
       logService.logUserActivity('User created folder: ${newDir.path}');
-      _refresh();
+      if (mounted) _refresh();
     } catch (e, st) {
       logService.logError('Failed to create folder ${newDir.path}', e, st);
       _showMessage('שגיאה ביצירת התיקייה: $e');
@@ -164,24 +275,24 @@ class _FileManagerScreenState extends ConsumerState<FileManagerScreen> {
   }
 
   Future<void> _rename(FileSystemEntity entity) async {
+    final root = _root;
+    if (root == null) return;
     final oldName = p.basename(entity.path);
     final name = await _promptText(
       title: 'שינוי שם',
       label: 'שם חדש',
       initial: oldName,
     );
-    if (name == null || name.trim().isEmpty || name.trim() == oldName) return;
-    final logService = ref.read(logServiceProvider);
-    final safeName = name.trim();
-    if (safeName.contains('/') || safeName.contains('\\')) {
-      _showMessage('השם אינו יכול לכלול לוכסנים');
+    if (!mounted ||
+        name == null ||
+        name.trim().isEmpty ||
+        name.trim() == oldName) {
       return;
     }
-    // Windows rejects these characters and trailing dots/spaces in file names.
-    if (RegExp(r'[<>:|?*\x00-\x1f"]').hasMatch(safeName) ||
-        safeName.endsWith('.') ||
-        safeName.endsWith(' ')) {
-      _showMessage('השם מכיל תווים לא חוקיים או מסתיים בנקודה/רווח');
+    final logService = ref.read(logServiceProvider);
+    final safeName = name.trim();
+    if (!_isValidManagedName(safeName)) {
+      _showMessage('השם אינו חוקי');
       return;
     }
     // A file must keep its original extension, otherwise it disappears from
@@ -194,20 +305,18 @@ class _FileManagerScreenState extends ConsumerState<FileManagerScreen> {
       }
     }
     final newPath = p.join(p.dirname(entity.path), safeName);
-    if (!_isWithinRoot(newPath)) return;
-    // On Windows Dart's rename silently replaces an existing file, which
-    // would delete the other lesson. Block unless this is the same entity
-    // renamed in letter case only (the file system is case-insensitive).
-    final isCaseOnlyChange = safeName.toLowerCase() == oldName.toLowerCase();
-    if (!isCaseOnlyChange &&
-        FileSystemEntity.typeSync(newPath) != FileSystemEntityType.notFound) {
-      _showMessage('כבר קיים קובץ או תיקייה בשם זה');
+    if (!await _mayManage(root)) return;
+    if (!_isDirectPath(root, entity) || !_isWithinRoot(root, newPath)) {
+      _showMessage('לא ניתן לאמת הרשאה או גישה לתיקייה.');
       return;
     }
     try {
-      await entity.rename(newPath);
+      if (!renameManagedEntryWithoutReplacing(entity.path, newPath)) {
+        _showMessage('כבר קיים קובץ או תיקייה בשם זה');
+        return;
+      }
       logService.logUserActivity('User renamed ${entity.path} to $newPath');
-      _refresh();
+      if (mounted) _refresh();
     } catch (e, st) {
       logService.logError('Failed to rename ${entity.path}', e, st);
       _showMessage('שגיאה בשינוי השם: $e');
@@ -215,6 +324,8 @@ class _FileManagerScreenState extends ConsumerState<FileManagerScreen> {
   }
 
   Future<void> _delete(FileSystemEntity entity) async {
+    final root = _root;
+    if (root == null) return;
     final name = p.basename(entity.path);
     final isDir = entity is Directory;
     final confirmed = await showDialog<bool>(
@@ -241,12 +352,17 @@ class _FileManagerScreenState extends ConsumerState<FileManagerScreen> {
         ],
       ),
     );
-    if (confirmed != true) return;
+    if (!mounted || confirmed != true) return;
+    if (!await _mayManage(root)) return;
+    if (!_isDirectPath(root, entity)) {
+      _showMessage('לא ניתן לאמת הרשאה או גישה לתיקייה.');
+      return;
+    }
     final logService = ref.read(logServiceProvider);
     try {
       await entity.delete(recursive: isDir);
       logService.logUserActivity('User deleted ${entity.path}');
-      _refresh();
+      if (mounted) _refresh();
     } catch (e, st) {
       logService.logError('Failed to delete ${entity.path}', e, st);
       _showMessage('שגיאה במחיקה: $e');
@@ -296,11 +412,16 @@ class _FileManagerScreenState extends ConsumerState<FileManagerScreen> {
     return Scaffold(
       appBar: AppBar(
         title: const Text('ניהול קבצים'),
+        leading: widget.onBack == null
+            ? null
+            : BackButton(onPressed: widget.onBack),
         actions: [
           IconButton(
             icon: const Icon(Icons.create_new_folder_outlined),
             tooltip: 'תיקייה חדשה',
-            onPressed: _root == null ? null : _createFolder,
+            onPressed: _root == null || _loading || _error != null
+                ? null
+                : _createFolder,
           ),
           IconButton(
             icon: const Icon(Icons.refresh),
@@ -323,7 +444,10 @@ class _FileManagerScreenState extends ConsumerState<FileManagerScreen> {
                     style: theme.textTheme.titleSmall,
                   ),
                 ),
-                for (final root in widget.roots)
+                for (final root
+                    in _authorizationLost
+                        ? const <ManageableRoot>[]
+                        : widget.roots)
                   ListTile(
                     selected: root == _root,
                     leading: const Icon(Icons.folder_shared_outlined),
@@ -398,8 +522,12 @@ class _FileManagerScreenState extends ConsumerState<FileManagerScreen> {
                                 children: [
                                   IconButton(
                                     icon: const Icon(Icons.edit_outlined),
-                                    tooltip: 'שינוי שם',
-                                    onPressed: () => _rename(entity),
+                                    tooltip: canRenameManagedEntry
+                                        ? 'שינוי שם'
+                                        : 'שינוי שם זמין רק ב-Windows',
+                                    onPressed: canRenameManagedEntry
+                                        ? () => _rename(entity)
+                                        : null,
                                   ),
                                   IconButton(
                                     icon: const Icon(Icons.delete_outline),
