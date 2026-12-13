@@ -25,6 +25,13 @@ class _TestAuth extends AuthStateNotifier {
   void setSession(AppUserState session) => state = session;
 }
 
+class _PlaybackLog extends TestLogService {
+  final warnings = <String>[];
+
+  @override
+  Future<void> logWarning(String message) async => warnings.add(message);
+}
+
 class _GatedPermissionsDatabase extends AppDatabase {
   _GatedPermissionsDatabase(super.executor) : super.forTesting();
 
@@ -310,10 +317,11 @@ void main() {
       signInMethod: SignInMethod.passwordOnly,
       isDisabled: false,
     );
+    final log = _PlaybackLog();
     final container = ProviderContainer(
       overrides: [
         databaseProvider.overrideWithValue(uploaderDb),
-        logServiceProvider.overrideWithValue(TestLogService()),
+        logServiceProvider.overrideWithValue(log),
         authStateProvider.overrideWith(
           (ref) => _TestAuth(ref)..setSession(AppUserState.user(user: user)),
         ),
@@ -395,6 +403,11 @@ void main() {
     await tester.tap(listen);
     await _pumpUntil(tester, find.text('לא ניתן לנגן את הקובץ'));
     expect(find.text('טוען את קובץ השמע…'), findsNothing);
+    expect(
+      log.warnings.last,
+      'Managed audio preview: decoder error (-1) [MediaFailed]',
+    );
+    expect(log.warnings.join(), isNot(contains('fixture-only path detail')));
     expect(play, findsNothing);
     // Async decoder failure must release the native source without keeping
     // it open until the user dismisses the error panel.
