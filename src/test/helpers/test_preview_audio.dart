@@ -28,6 +28,7 @@ class TestPreviewAudio {
   final controls = <String>[];
   final _playerChannels = <MethodChannel>[];
   bool failLoad = false;
+  bool failDecoderWhileOpening = false;
   String? latestPlayerId;
 
   void _setUpPlayer(String id) {
@@ -48,21 +49,35 @@ class TestPreviewAudio {
         if (failLoad) {
           throw PlatformException(code: 'load_error');
         }
-        await _messenger.handlePlatformMessage(
-          events.name,
-          _codec.encodeSuccessEnvelope(<String, Object?>{
+        Future<void> sendEvent(Map<String, Object?> event) =>
+            _messenger.handlePlatformMessage(
+              events.name,
+              _codec.encodeSuccessEnvelope(event),
+              (_) {},
+            );
+        await sendEvent(<String, Object?>{
+          'processingState': failDecoderWhileOpening ? 1 : 3,
+          'updateTime': DateTime.now().millisecondsSinceEpoch,
+          'updatePosition': 0,
+          'bufferedPosition': 12000000,
+          'duration': 12000000,
+          'currentIndex': 0,
+        });
+        if (failDecoderWhileOpening) {
+          await sendEvent(<String, Object?>{
             'processingState': 3,
             'updateTime': DateTime.now().millisecondsSinceEpoch,
             'updatePosition': 0,
-            'bufferedPosition': 12000000,
-            'duration': 12000000,
+            'bufferedPosition': 0,
             'currentIndex': 0,
-          }),
-          (_) {},
-        );
+            'errorCode': -1,
+            'errorMessage': 'Synthetic decoder failure',
+          });
+          return <String, Object?>{};
+        }
         return <String, Object?>{'duration': 12000000};
       }
-      if (['play', 'pause', 'seek'].contains(call.method)) {
+      if (['play', 'pause', 'seek', 'setSpeed'].contains(call.method)) {
         controls.add(call.method);
       }
       return <String, Object?>{};
