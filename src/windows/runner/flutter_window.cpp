@@ -2,6 +2,11 @@
 
 #include <optional>
 
+#ifdef KHS_MANAGER_RUNNER
+#include <flutter/method_channel.h>
+#include <flutter/standard_method_codec.h>
+#endif
+
 #include "flutter/generated_plugin_registrant.h"
 
 namespace {
@@ -29,6 +34,17 @@ bool FlutterWindow::OnCreate() {
   }
   RegisterPlugins(flutter_controller_->engine());
   SetChildContent(flutter_controller_->view()->GetNativeWindow());
+
+#ifdef KHS_MANAGER_RUNNER
+  restore_message_ = RegisterWindowMessageW(kManagerRestoreMessageName);
+  // A normal desktop shortcut can reach an elevated resident manager. Allow
+  // only this no-payload request. It cannot unlock the app or do admin work.
+  if (restore_message_ != 0 &&
+      !ChangeWindowMessageFilterEx(GetHandle(), restore_message_, MSGFLT_ALLOW,
+                                  nullptr)) {
+    OutputDebugStringW(L"KolHaShiurim: cannot allow cross-integrity restore\n");
+  }
+#endif
 
   // NOTE: Removed the SetNextFrameCallback that unconditionally called Show().
   // Calling Show() here caused the native window to become visible as soon as
@@ -59,6 +75,20 @@ LRESULT
 FlutterWindow::MessageHandler(HWND hwnd, UINT const message,
                               WPARAM const wparam,
                               LPARAM const lparam) noexcept {
+#ifdef KHS_MANAGER_RUNNER
+  if (restore_message_ != 0 && message == restore_message_) {
+    if (wparam == 0 && lparam == 0 && flutter_controller_) {
+      // Flutter retains the newest request until Dart installs its handler.
+      // Showing the window is Dart's job, so it uses the tray sign-in path.
+      flutter::MethodChannel<> channel(
+          flutter_controller_->engine()->messenger(),
+          "kol_hashiurim/manager_activation",
+          &flutter::StandardMethodCodec::GetInstance());
+      channel.InvokeMethod("restore", nullptr);
+    }
+    return 0;
+  }
+#endif
   if (message == WM_CLOSE && close_watchdog_ms_ > 0) {
     SetTimer(hwnd, kCloseWatchdogTimerId, close_watchdog_ms_, nullptr);
   } else if (message == WM_TIMER && wparam == kCloseWatchdogTimerId) {
