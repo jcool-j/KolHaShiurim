@@ -702,7 +702,20 @@ String serialChangeFailureMessage(
     return 'לא נמצא Volumeid.exe. הורד את VolumeID מאתר Microsoft Sysinternals '
         'והצב את Volumeid.exe לצד kol_hashiurim.exe או בתיקייה שנמצאת ב-PATH.';
   }
-  if (!runningAsAdmin) {
+  final reason = error is VolumeIdProcessException ? error.reason : null;
+  if (reason == VolumeIdFailureReason.licenseNotAccepted) {
+    return 'לפני השימוש הראשון ב-VolumeID יש לעיין בתנאי הרישיון של '
+        'Microsoft Sysinternals. תחת אותו חשבון Windows שמריץ את תוכנת הניהול, '
+        'הפעל בעצמך את Volumeid.exe שהתקנת, בלי לציין כונן או מספר סידורי. '
+        'עיין בתנאים שמוצגים ואשר אותם רק אם אתה מסכים. לאחר מכן נסה שוב. '
+        'התוכנה אינה מאשרת את התנאים בשמך.';
+  }
+  if (reason == VolumeIdFailureReason.writeFailed ||
+      (reason == VolumeIdFailureReason.accessDenied && runningAsAdmin)) {
+    return 'VolumeID לא הצליח לעדכן את המספר הסידורי בכונן. '
+        'בדוק שההתקן מחובר ואינו מוגן מפני כתיבה. פרטים ביומן.';
+  }
+  if (reason == VolumeIdFailureReason.elevationRequired || !runningAsAdmin) {
     return 'שינוי מספר סידורי דורש הרשאות מנהל. לחץ לחיצה ימנית על סמל '
         'התוכנה במגש המערכת ובחר "יציאה". לאחר מכן לחץ לחיצה ימנית על '
         'קיצור הדרך של תוכנת הניהול ובחר "הפעל כמנהל".';
