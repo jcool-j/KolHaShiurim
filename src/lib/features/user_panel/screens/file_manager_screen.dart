@@ -636,6 +636,11 @@ class _FileManagerScreenState extends ConsumerState<FileManagerScreen> {
                           readOnlyFile: true,
                           beforeOpenFile: () =>
                               _authorizePlayerOpen(root, preview),
+                          onPlaybackFailure: (reason) => unawaited(
+                            ref.read(logServiceProvider).logWarning(
+                              'Managed audio preview: $reason',
+                            ),
+                          ),
                         ),
                         const Divider(height: 1),
                       ],
