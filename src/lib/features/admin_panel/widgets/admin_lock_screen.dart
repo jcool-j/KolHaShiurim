@@ -42,10 +42,15 @@ class _AdminLockScreenState extends ConsumerState<AdminLockScreen> {
       _wrongPassword = false;
       _lockMessage = null;
     });
+    final generation = ref.read(adminSessionGenerationProvider);
     final verifier = (await ref.read(databaseProvider).getAppSettings())
         .adminPasswordVerifier;
     final matches = await matchesPasswordVerifier(password, verifier);
     if (!mounted) return;
+    if (generation != ref.read(adminSessionGenerationProvider)) {
+      setState(() => _checking = false);
+      return;
+    }
     if (matches) {
       _failedAttempts = 0;
       ref.read(adminUnlockedProvider.notifier).state = true;
