@@ -31,6 +31,12 @@ PrivilegesRequired=admin
 [Languages]
 Name: "he"; MessagesFile: "compiler:Languages\Hebrew.isl"
 
+; The machine-wide uninstaller runs elevated and may be using another
+; administrator profile. Disclose logical locations, never expand or
+; delete per-user paths here. Inno skips this confirmation in silent modes.
+[Messages]
+he.ConfirmUninstall=להסיר את %1 ואת קיצורי הדרך שלה?%n%nנתוני המשתמש והיומנים יישארו בחשבון Windows שבו נעשה שימוש בתוכנה:%n‎%%LOCALAPPDATA%%\KolHaShiurim\data‎ (מסד הנתונים וההגדרות)%n‎%%LOCALAPPDATA%%\KolHaShiurim\waiting-room‎ (הקלטות מחדר ההמתנה)%n‎%%APPDATA%%\ze-kal\KolHaShiurim\logs‎ (יומנים)%n%nגם מסדי נתונים ישנים והקלטות מחדר ההמתנה עשויים להישאר בתיקיית Documents.%nהסרת ההתקנה אינה יכולה לוודא באיזה חשבון נשמרו הנתונים ולכן לא תמחק אותם. אם רוצים להסיר אותם ידנית, יש לעשות זאת מהחשבון שבו השתמשתם בתוכנה, אחרי גיבוי.
+
 [Tasks]
 Name: "startmenuicon"; Description: "צור קיצור דרך בתפריט ההתחלה"
 Name: "desktopicon"; Description: "צור קיצור דרך על שולחן העבודה"
