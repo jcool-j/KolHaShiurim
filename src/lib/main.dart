@@ -71,7 +71,8 @@ void main(List<String> args) async {
             logService.logInfo(
               'Application starting silently: keeping window hidden.',
             );
-            await windowManager.hide();
+            // The native manager window is created hidden. Do not hide it
+            // here: an ordinary second launch may already have revealed it.
           } else {
             logService.logInfo(
               'Application starting normally: showing window.',
