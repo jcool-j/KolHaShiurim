@@ -27,7 +27,7 @@ void main() {
       ),
     ]);
     expect(roots.single.relativePath, '');
-    expect(roots.single.absolutePath, '/base/A');
+    expect(roots.single.absolutePath, path.normalize('/base/A'));
   });
 
   test('manageableRootsFor maps each specific path to a root', () {
