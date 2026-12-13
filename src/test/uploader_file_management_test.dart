@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:io';
 import 'dart:typed_data';
 
@@ -22,6 +23,29 @@ class _TestAuth extends AuthStateNotifier {
   _TestAuth(super.ref) : super(enableDevicePolling: false);
 
   void setSession(AppUserState session) => state = session;
+}
+
+class _PlaybackLog extends TestLogService {
+  final warnings = <String>[];
+
+  @override
+  Future<void> logWarning(String message) async => warnings.add(message);
+}
+
+class _GatedPermissionsDatabase extends AppDatabase {
+  _GatedPermissionsDatabase(super.executor) : super.forTesting();
+
+  Completer<void>? nextPermissionRead;
+  int startedReads = 0;
+
+  @override
+  Future<List<UserPermissionInfo>> currentUploadPermissions(int userId) async {
+    startedReads++;
+    final gate = nextPermissionRead;
+    nextPermissionRead = null;
+    await gate?.future;
+    return super.currentUploadPermissions(userId);
+  }
 }
 
 Future<void> _pumpUntil(WidgetTester tester, Finder finder) async {
@@ -259,7 +283,7 @@ void main() {
     final linkPath = path.join(allowed.path, 'Alias.mp3');
     if (!Platform.isWindows) Link(linkPath).createSync(outside.path);
     final dbFile = File(path.join(base.path, 'test.db'));
-    final uploaderDb = AppDatabase.forTesting(NativeDatabase(dbFile));
+    final uploaderDb = _GatedPermissionsDatabase(NativeDatabase(dbFile));
     final managerDb = AppDatabase.forTesting(NativeDatabase(dbFile));
     addTearDown(() async {
       await uploaderDb.close();
@@ -293,10 +317,11 @@ void main() {
       signInMethod: SignInMethod.passwordOnly,
       isDisabled: false,
     );
+    final log = _PlaybackLog();
     final container = ProviderContainer(
       overrides: [
         databaseProvider.overrideWithValue(uploaderDb),
-        logServiceProvider.overrideWithValue(TestLogService()),
+        logServiceProvider.overrideWithValue(log),
         authStateProvider.overrideWith(
           (ref) => _TestAuth(ref)..setSession(AppUserState.user(user: user)),
         ),
@@ -374,6 +399,35 @@ void main() {
     await expectDisposed(audio.latestPlayerId!);
     audio.failLoad = false;
 
+    audio.failDecoderWhileOpening = true;
+    await tester.tap(listen);
+    await _pumpUntil(tester, find.text('לא ניתן לנגן את הקובץ'));
+    expect(find.text('טוען את קובץ השמע…'), findsNothing);
+    expect(
+      log.warnings.last,
+      'Managed audio preview: decoder error (-1) [MediaFailed]',
+    );
+    expect(log.warnings.join(), isNot(contains('fixture-only path detail')));
+    expect(play, findsNothing);
+    // Async decoder failure must release the native source without keeping
+    // it open until the user dismisses the error panel.
+    final failedPlayer = audio.latestPlayerId!;
+    for (
+      var attempt = 0;
+      attempt < 10 && !audio.disposed.contains(failedPlayer);
+      attempt++
+    ) {
+      await tester.pump(const Duration(milliseconds: 10));
+      await tester.runAsync(
+        () => Future<void>.delayed(const Duration(milliseconds: 10)),
+      );
+    }
+    expect(audio.disposed, contains(failedPlayer));
+    await tester.tap(close);
+    await tester.pump();
+    await expectDisposed(failedPlayer);
+    audio.failDecoderWhileOpening = false;
+
     if (!Platform.isWindows) {
       // Replace a listed, ordinary file before the action can open it.
       lesson.deleteSync();
@@ -389,6 +443,13 @@ void main() {
     await openPlayer();
     final firstPlayer = audio.latestPlayerId!;
     expect(audio.opened.last, Uri.file(lesson.path));
+    await tester.tap(find.text('1.0x'));
+    await tester.pump();
+    await tester.tap(find.text('1.5x'));
+    await _pumpUntil(tester, find.text('1.5x'));
+    expect(close, findsOneWidget);
+    expect(audio.latestPlayerId, firstPlayer);
+    expect(audio.controls.last, 'setSpeed');
     await tester.tap(play);
     await _pumpUntil(tester, pause);
     await tester.tap(pause);
@@ -441,6 +502,27 @@ void main() {
     expect(lesson.readAsStringSync(), 'lesson');
     expect(notes.readAsStringSync(), 'notes');
     expect(outside.readAsStringSync(), 'outside');
+
+    await tester.runAsync(() => setGrant(managerDb, true));
+    await openManager();
+    await openPlayer();
+    final inFlightPlayer = audio.latestPlayerId!;
+    final gate = Completer<void>();
+    uploaderDb.nextPermissionRead = gate;
+    final count = uploaderDb.startedReads;
+    await tester.pump(const Duration(seconds: 2));
+    expect(uploaderDb.startedReads, count + 1);
+    expect(uploaderDb.nextPermissionRead, isNull);
+    // Cancel with a permission read still in flight, then let that exact read
+    // finish. It may not reschedule polling or touch the unmounted widget.
     await tester.pumpWidget(const SizedBox.shrink());
+    await expectDisposed(inFlightPlayer);
+    gate.complete();
+    await tester.runAsync(
+      () => Future<void>.delayed(const Duration(milliseconds: 30)),
+    );
+    await tester.pump(const Duration(seconds: 4));
+    expect(uploaderDb.startedReads, count + 1);
+    expect(tester.takeException(), isNull);
   });
 }
