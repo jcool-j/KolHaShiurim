@@ -1,6 +1,7 @@
 param(
   [Parameter(Mandatory)] [string] $PackageRoot,
-  [Parameter(Mandatory)] [string] $PackageLabel
+  [Parameter(Mandatory)] [string] $PackageLabel,
+  [Parameter(Mandatory)] [ValidateSet("Fresh", "ExistingDocuments")] [string] $StorageCase
 )
 
 $ErrorActionPreference = 'Stop'
@@ -11,8 +12,118 @@ $appData = [Environment]::GetFolderPath('ApplicationData')
 if (-not $appData) { throw 'Cannot locate the Windows application data folder.' }
 $log = Join-Path $appData 'ze-kal/KolHaShiurim/logs/app_log.txt'
 
+# This check seeds a synthetic Documents fixture. Never run it on a workstation
+# or a self-hosted runner. Refuse to touch existing Documents data.
+if ($env:GITHUB_ACTIONS -ne 'true' -or $env:RUNNER_ENVIRONMENT -ne 'github-hosted') {
+  throw 'Storage smoke requires a disposable GitHub-hosted runner.'
+}
+$documents = [Environment]::GetFolderPath('MyDocuments')
+if (-not $documents -or -not (Test-Path -LiteralPath $documents -PathType Container)) {
+  throw 'Cannot locate the runner Documents directory.'
+}
+$names = @('kol_hashiurim.sqlite', 'torah_shiurim.sqlite')
+$suffixes = @('', '-wal', '-shm', '-journal')
+foreach ($name in $names) {
+  foreach ($suffix in $suffixes) {
+    if (Test-Path -LiteralPath (Join-Path $documents "$name$suffix")) {
+      throw 'Refusing to use a Documents profile that already has app data.'
+    }
+  }
+}
+$fixtureRoot = Join-Path $env:RUNNER_TEMP 'khs-storage-smoke'
+$freshAppData = Join-Path $fixtureRoot 'fresh'
+$existingAppData = Join-Path $fixtureRoot 'existing'
+$freshDb = Join-Path $freshAppData 'KolHaShiurim/data/kol_hashiurim.sqlite'
+$dbProbe = Join-Path $PSScriptRoot 'smoke-sqlite.py'
+$existingDb = Join-Path $documents 'torah_shiurim.sqlite'
+$currentDocumentsDb = Join-Path $documents 'kol_hashiurim.sqlite'
+$previousAppData = $env:LOCALAPPDATA
+if ($StorageCase -eq 'Fresh') {
+  if (Test-Path -LiteralPath $fixtureRoot) { throw 'Storage smoke fixture already exists.' }
+  [void](New-Item -ItemType Directory -Path $freshAppData)
+  $env:LOCALAPPDATA = $freshAppData
+  $expectedDb = $freshDb
+  $unexpectedDbs = @($existingDb, $currentDocumentsDb)
+} else {
+  if (-not (Test-Path -LiteralPath $freshDb -PathType Leaf)) { throw 'Fresh fixture missing.' }
+  [void](New-Item -ItemType Directory -Path $existingAppData)
+  $env:LOCALAPPDATA = $existingAppData
+  $expectedDb = $existingDb
+  $unexpectedDbs = @($currentDocumentsDb, (Join-Path $existingAppData 'KolHaShiurim/data/kol_hashiurim.sqlite'))
+}
+
+function Assert-DatabaseLocation {
+  param([string] $Case)
+  if (-not (Test-Path -LiteralPath $expectedDb -PathType Leaf) -or
+      (Get-Item -LiteralPath $expectedDb).Length -le 0) {
+    throw "$Case did not have its expected database."
+  }
+  & python $dbProbe $expectedDb check
+  if ($LASTEXITCODE -ne 0) { throw "$Case could not read the expected SQLite data." }
+  foreach ($path in $unexpectedDbs) {
+    foreach ($suffix in $suffixes) {
+      if (Test-Path -LiteralPath "$path$suffix") { throw "$Case created a database at an unexpected location." }
+    }
+  }
+}
+
+Add-Type -TypeDefinition @'
+using System;
+using System.Runtime.InteropServices;
+public static class SmokeWindow {
+    [DllImport("user32.dll", EntryPoint = "PostMessageW", ExactSpelling = true, SetLastError = true)]
+    public static extern bool PostMessage(IntPtr window, uint message, IntPtr wParam, IntPtr lParam);
+}
+'@
+
+function Wait-ForWindowVisibility {
+  param([Diagnostics.Process] $AppProcess, [bool] $Visible, [string] $Case)
+  $deadline = [Diagnostics.Stopwatch]::StartNew()
+  while ($deadline.Elapsed.TotalSeconds -lt 12) {
+    $AppProcess.Refresh()
+    if ($AppProcess.HasExited) { throw "$Case exited instead of reusing its window." }
+    if (($AppProcess.MainWindowHandle -ne [IntPtr]::Zero) -eq $Visible) { return }
+    Start-Sleep -Milliseconds 100
+  }
+  throw "$Case did not switch to expected window visibility ($Visible)."
+}
+
+function Invoke-ManagerDuplicate {
+  param([string] $File, [switch] $Silent)
+  $start = @{ FilePath = $File; WorkingDirectory = $PackageRoot; PassThru = $true }
+  if ($Silent) { $start.ArgumentList = '--silent' }
+  $duplicate = Start-Process @start
+  try {
+    if (-not $duplicate.WaitForExit(6000)) { throw 'Second manager did not exit.' }
+    if ($duplicate.ExitCode -ne 0) { throw "Second manager failed: $($duplicate.ExitCode)." }
+  } finally {
+    if (-not $duplicate.HasExited) { $duplicate.Kill() }
+    $duplicate.Dispose()
+  }
+}
+
+function Test-ManagerReactivation {
+  param([string] $File, [Diagnostics.Process] $AppProcess, [string] $Case)
+  # A second Startup entry must not reveal the manager. Starting the same
+  # executable without arguments mirrors the installed desktop shortcut.
+  Invoke-ManagerDuplicate -File $File -Silent
+  $AppProcess.Refresh()
+  if ($AppProcess.HasExited -or $AppProcess.MainWindowHandle -ne [IntPtr]::Zero) {
+    throw "$Case did not remain alive and hidden after a silent duplicate."
+  }
+  Invoke-ManagerDuplicate -File $File
+  Wait-ForWindowVisibility -AppProcess $AppProcess -Visible $true -Case $Case
+  if (-not [SmokeWindow]::PostMessage($AppProcess.MainWindowHandle, 0x0010, [IntPtr]::Zero, [IntPtr]::Zero)) {
+    throw "$Case could not send WM_CLOSE to the original window."
+  }
+  Wait-ForWindowVisibility -AppProcess $AppProcess -Visible $false -Case $Case
+  Invoke-ManagerDuplicate -File $File
+  Wait-ForWindowVisibility -AppProcess $AppProcess -Visible $true -Case $Case
+  Write-Host "PASS: $Case restored the original manager after silent start and after WM_CLOSE."
+}
+
 function Test-PackagedStartup {
-  param([string] $Exe, [string] $Mode, [switch] $Silent)
+  param([string] $Exe, [string] $Mode, [switch] $Silent, [switch] $ActivateImmediately)
   $file = Join-Path $PackageRoot $Exe
   if (-not (Test-Path -LiteralPath $file -PathType Leaf)) { throw "Missing $file" }
   # Require fresh evidence for every PID, even when packages share a log path.
@@ -22,6 +133,22 @@ function Test-PackagedStartup {
   $process = Start-Process @start
   $case = "$PackageLabel / $Exe (silent=$($Silent.IsPresent), PID=$($process.Id))"
   try {
+    if ($ActivateImmediately) {
+      # Let the first process claim the instance before launching the second.
+      # Do not wait for a Dart frame or for silent initialization to complete.
+      $mutexWait = [Diagnostics.Stopwatch]::StartNew()
+      do {
+        $mutex = $null
+        if ([Threading.Mutex]::TryOpenExisting('KolHaShiurim.single.instance.mutex', [ref] $mutex)) {
+          $mutex.Dispose()
+          break
+        }
+        if ($mutexWait.Elapsed.TotalSeconds -ge 5) { throw "$case did not claim the manager mutex." }
+        Start-Sleep -Milliseconds 20
+      } while ($true)
+      Invoke-ManagerDuplicate -File $file
+    }
+    $expectVisible = -not $Silent -or $ActivateImmediately
     $timer = [Diagnostics.Stopwatch]::StartNew()
     $healthySince = $null
     $sawLog = $false
@@ -37,10 +164,14 @@ function Test-PackagedStartup {
           $sawLog = $content -match "(?m)\[INFO\] Startup ready: $Mode\r?$"
         } catch [System.IO.IOException] {}
       }
-      if ($sawLog -and ($visible -ne $Silent.IsPresent)) {
+      if ($sawLog -and ($visible -eq $expectVisible)) {
         if ($null -eq $healthySince) { $healthySince = $timer.Elapsed }
         if (($timer.Elapsed - $healthySince).TotalSeconds -ge 3) {
           Write-Host "PASS: $case wrote its first-frame marker and remained alive with expected visibility."
+          Assert-DatabaseLocation -Case $case
+          if ($Mode -eq 'manager' -and $Silent -and -not $ActivateImmediately) {
+            Test-ManagerReactivation -File $file -AppProcess $process -Case $case
+          }
           return
         }
       } else { $healthySince = $null }
@@ -62,6 +193,38 @@ function Test-PackagedStartup {
   }
 }
 
-Test-PackagedStartup -Exe 'kol_hashiurim.exe' -Mode 'manager'
-Test-PackagedStartup -Exe 'kol_hashiurim.exe' -Mode 'manager' -Silent
-Test-PackagedStartup -Exe 'kol_hashiurim_uploader.exe' -Mode 'uploader'
+$seededPaths = [System.Collections.Generic.List[string]]::new()
+try {
+  if ($StorageCase -eq 'ExistingDocuments') {
+    # Copy only the disposable fixture created by the preceding ZIP smoke.
+    # Include any WAL left by process cleanup so SQLite can replay it normally.
+    foreach ($suffix in $suffixes) {
+      if (Test-Path -LiteralPath "$freshDb$suffix" -PathType Leaf) {
+        Copy-Item -LiteralPath "$freshDb$suffix" -Destination "$existingDb$suffix"
+        $seededPaths.Add("$existingDb$suffix")
+      }
+    }
+  }
+  if ($StorageCase -eq 'ExistingDocuments') {
+    & python $dbProbe $expectedDb seed
+    if ($LASTEXITCODE -ne 0) { throw 'Could not seed the synthetic legacy database.' }
+  }
+  Test-PackagedStartup -Exe 'kol_hashiurim.exe' -Mode 'manager'
+  Test-PackagedStartup -Exe 'kol_hashiurim.exe' -Mode 'manager' -Silent
+  Test-PackagedStartup -Exe 'kol_hashiurim.exe' -Mode 'manager' -Silent -ActivateImmediately
+  Test-PackagedStartup -Exe 'kol_hashiurim_uploader.exe' -Mode 'uploader'
+  if ($StorageCase -eq 'ExistingDocuments') {
+    & python $dbProbe $expectedDb check-marker
+    if ($LASTEXITCODE -ne 0) { throw 'Legacy fixture did not retain its marker.' }
+  }
+  Write-Host "PASS: $PackageLabel both executables started using the expected $StorageCase database location without creating a competing database."
+} finally {
+  $env:LOCALAPPDATA = $previousAppData
+  if ($seededPaths.Count -gt 0) {
+    # SQLite may create new sidecars during the test; this profile was checked
+    # above and the only files removed are the synthetic fixture and its sidecars.
+    foreach ($suffix in $suffixes) {
+      if (Test-Path -LiteralPath "$existingDb$suffix") { Remove-Item -LiteralPath "$existingDb$suffix" -Force }
+    }
+  }
+}
