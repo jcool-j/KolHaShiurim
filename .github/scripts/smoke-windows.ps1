@@ -1,7 +1,8 @@
 param(
   [Parameter(Mandatory)] [string] $PackageRoot,
   [Parameter(Mandatory)] [string] $PackageLabel,
-  [Parameter(Mandatory)] [ValidateSet("Fresh", "ExistingDocuments")] [string] $StorageCase
+  [Parameter(Mandatory)] [ValidateSet("Fresh", "ExistingDocuments")] [string] $StorageCase,
+  [string] $ManagerShortcut
 )
 
 $ErrorActionPreference = 'Stop'
@@ -70,11 +71,120 @@ function Assert-DatabaseLocation {
 Add-Type -TypeDefinition @'
 using System;
 using System.Runtime.InteropServices;
+using System.Runtime.InteropServices.ComTypes;
+using System.Text;
 public static class SmokeWindow {
     [DllImport("user32.dll", EntryPoint = "PostMessageW", ExactSpelling = true, SetLastError = true)]
     public static extern bool PostMessage(IntPtr window, uint message, IntPtr wParam, IntPtr lParam);
+
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, ExactSpelling = true)]
+    public static extern uint GetLongPathNameW(string path, StringBuilder buffer, uint capacity);
+}
+
+public sealed class SmokeShortcut {
+    private const int ReadOnly = 0;
+    private const uint RawPath = 4;
+    private const int BufferSize = 32768;
+
+    // IShellLinkW vtable prefix, through GetArguments. Keep the unused slots
+    // in order so reads dispatch to the corresponding Windows API methods.
+    [ComImport, Guid("000214F9-0000-0000-C000-000000000046")]
+    [InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+    private interface IShellLinkW {
+        [PreserveSig] int GetPath([Out, MarshalAs(UnmanagedType.LPWStr)] StringBuilder output,
+                                  int count, IntPtr findData, uint flags);
+        [PreserveSig] int GetIDList(out IntPtr pidl);
+        [PreserveSig] int SetIDList(IntPtr pidl);
+        [PreserveSig] int GetDescription([Out, MarshalAs(UnmanagedType.LPWStr)] StringBuilder output,
+                                         int count);
+        [PreserveSig] int SetDescription([MarshalAs(UnmanagedType.LPWStr)] string description);
+        [PreserveSig] int GetWorkingDirectory([Out, MarshalAs(UnmanagedType.LPWStr)] StringBuilder output,
+                                              int count);
+        [PreserveSig] int SetWorkingDirectory([MarshalAs(UnmanagedType.LPWStr)] string directory);
+        [PreserveSig] int GetArguments([Out, MarshalAs(UnmanagedType.LPWStr)] StringBuilder output,
+                                       int count);
+    }
+
+    private SmokeShortcut(string target, string arguments, string workingDirectory) {
+        TargetPath = target;
+        Arguments = arguments;
+        WorkingDirectory = workingDirectory;
+    }
+
+    public string TargetPath { get; private set; }
+    public string Arguments { get; private set; }
+    public string WorkingDirectory { get; private set; }
+
+    public static SmokeShortcut Read(string path) {
+        var clsid = new Guid("00021401-0000-0000-C000-000000000046");
+        object instance = Activator.CreateInstance(Type.GetTypeFromCLSID(clsid, true));
+        try {
+            // Load this existing file explicitly. Do not ask the shell to
+            // resolve, repair, or save the shortcut as part of inspection.
+            ((IPersistFile)instance).Load(path, ReadOnly);
+            var link = (IShellLinkW)instance;
+            var target = new StringBuilder(BufferSize);
+            var arguments = new StringBuilder(BufferSize);
+            var directory = new StringBuilder(BufferSize);
+            int targetResult = link.GetPath(target, target.Capacity, IntPtr.Zero, RawPath);
+            int argumentsResult = link.GetArguments(arguments, arguments.Capacity);
+            int directoryResult = link.GetWorkingDirectory(directory, directory.Capacity);
+            if (targetResult != 0 || argumentsResult < 0 || directoryResult < 0) {
+                throw new InvalidOperationException(string.Format(
+                    "Shell link getters: GetPath=0x{0:X8}, GetArguments=0x{1:X8}, GetWorkingDirectory=0x{2:X8}.",
+                    targetResult, argumentsResult, directoryResult));
+            }
+            return new SmokeShortcut(target.ToString(), arguments.ToString(), directory.ToString());
+        } finally {
+            Marshal.FinalReleaseComObject(instance);
+        }
+    }
 }
 '@
+
+function Get-ComparableShortcutPath {
+  param([string] $Path)
+  if ([string]::IsNullOrWhiteSpace($Path)) { return '' }
+  # Shell link getters and the install command can name the same path using
+  # different casing, environment variables, or DOS short names.
+  $expanded = [Environment]::ExpandEnvironmentVariables($Path)
+  if (-not [IO.Path]::IsPathFullyQualified($expanded)) { return '' }
+  $full = [IO.Path]::TrimEndingDirectorySeparator([IO.Path]::GetFullPath($expanded))
+  $size = [SmokeWindow]::GetLongPathNameW($full, $null, 0)
+  if ($size -eq 0) { return $full }
+  $long = [Text.StringBuilder]::new([int]$size)
+  $length = [SmokeWindow]::GetLongPathNameW($full, $long, $size)
+  if ($length -eq 0 -or $length -ge $size) { return $full }
+  return [IO.Path]::TrimEndingDirectorySeparator($long.ToString())
+}
+
+if ($ManagerShortcut) {
+  $shortcutFile = Get-Item -LiteralPath $ManagerShortcut
+  if ($shortcutFile.PSIsContainer -or $shortcutFile.Extension -ne '.lnk' -or
+      $shortcutFile.Length -eq 0) {
+    throw "Expected a nonempty installed Manager .lnk file at [$ManagerShortcut]."
+  }
+  $ManagerShortcut = $shortcutFile.FullName
+  try {
+    $shortcut = [SmokeShortcut]::Read($ManagerShortcut)
+  } catch {
+    throw "Could not read installed Manager shortcut [$ManagerShortcut] ($($shortcutFile.Length) bytes): $($_.Exception.GetBaseException().Message)"
+  }
+  $expectedTarget = Join-Path $PackageRoot 'kol_hashiurim.exe'
+  $target = [string]$shortcut.TargetPath
+  $arguments = [string]$shortcut.Arguments
+  $workingDirectory = [string]$shortcut.WorkingDirectory
+  $targetMatches = [string]::Equals(
+    (Get-ComparableShortcutPath $target), (Get-ComparableShortcutPath $expectedTarget),
+    [StringComparison]::OrdinalIgnoreCase)
+  $workingDirectoryMatches = [string]::Equals(
+    (Get-ComparableShortcutPath $workingDirectory), (Get-ComparableShortcutPath $PackageRoot),
+    [StringComparison]::OrdinalIgnoreCase)
+  $hasArguments = -not [string]::IsNullOrEmpty($arguments)
+  if (-not $targetMatches -or $hasArguments -or -not $workingDirectoryMatches) {
+    throw "Installed Manager shortcut [$ManagerShortcut] mismatch: targetMatches=$targetMatches, hasArguments=$hasArguments, workingDirectoryMatches=$workingDirectoryMatches. Target=[$target] (expected [$expectedTarget]); arguments=[$arguments]; working directory=[$workingDirectory] (expected [$PackageRoot])."
+  }
+}
 
 function Wait-ForWindowVisibility {
   param([Diagnostics.Process] $AppProcess, [bool] $Visible, [string] $Case)
@@ -89,10 +199,15 @@ function Wait-ForWindowVisibility {
 }
 
 function Invoke-ManagerDuplicate {
-  param([string] $File, [switch] $Silent)
-  $start = @{ FilePath = $File; WorkingDirectory = $PackageRoot; PassThru = $true }
+  param([string] $File, [switch] $Silent, [switch] $ShortSilent)
+  $start = @{ FilePath = $File; PassThru = $true }
+  if ([IO.Path]::GetExtension($File) -ne '.lnk') {
+    $start.WorkingDirectory = $PackageRoot
+  }
   if ($Silent) { $start.ArgumentList = '--silent' }
+  if ($ShortSilent) { $start.ArgumentList = '-s' }
   $duplicate = Start-Process @start
+  if (-not $duplicate) { throw 'Shell did not return a process for the second launch.' }
   try {
     if (-not $duplicate.WaitForExit(6000)) { throw 'Second manager did not exit.' }
     if ($duplicate.ExitCode -ne 0) { throw "Second manager failed: $($duplicate.ExitCode)." }
@@ -102,24 +217,67 @@ function Invoke-ManagerDuplicate {
   }
 }
 
+function Get-ManagerRestoreCount {
+  if (Test-Path -LiteralPath $log) {
+    try {
+      return @(Select-String -LiteralPath $log -Encoding UTF8 -SimpleMatch 'Manager restored by second launch.').Count
+    } catch [System.IO.IOException] {}
+  }
+  return 0
+}
+
+function Assert-ManagerRestore {
+  param([string] $File, [Diagnostics.Process] $AppProcess, [string] $Case)
+  $previousCount = Get-ManagerRestoreCount
+  Invoke-ManagerDuplicate -File $File
+  Wait-ForWindowVisibility -AppProcess $AppProcess -Visible $true -Case $Case
+  $timer = [Diagnostics.Stopwatch]::StartNew()
+  while ((Get-ManagerRestoreCount) -le $previousCount) {
+    if ($timer.Elapsed.TotalSeconds -ge 12) {
+      throw "$Case revealed the window without going through the manager's restore handler."
+    }
+    Start-Sleep -Milliseconds 100
+  }
+  $managers = @(Get-Process -Name 'kol_hashiurim' -ErrorAction SilentlyContinue)
+  if ($managers.Count -ne 1 -or $managers[0].Id -ne $AppProcess.Id) {
+    throw "$Case did not keep exactly the original manager process."
+  }
+}
+
 function Test-ManagerReactivation {
   param([string] $File, [Diagnostics.Process] $AppProcess, [string] $Case)
-  # A second Startup entry must not reveal the manager. Starting the same
-  # executable without arguments mirrors the installed desktop shortcut.
+  # A second Startup entry must not reveal the manager.
   Invoke-ManagerDuplicate -File $File -Silent
-  $AppProcess.Refresh()
-  if ($AppProcess.HasExited -or $AppProcess.MainWindowHandle -ne [IntPtr]::Zero) {
-    throw "$Case did not remain alive and hidden after a silent duplicate."
+  Invoke-ManagerDuplicate -File $File -ShortSilent
+  $quiet = [Diagnostics.Stopwatch]::StartNew()
+  do {
+    $AppProcess.Refresh()
+    if ($AppProcess.HasExited -or $AppProcess.MainWindowHandle -ne [IntPtr]::Zero -or
+        (Get-ManagerRestoreCount) -ne 0) {
+      throw "$Case did not remain alive and hidden after silent duplicates."
+    }
+    Start-Sleep -Milliseconds 100
+  } while ($quiet.Elapsed.TotalSeconds -lt 1)
+  $launchPaths = @($File)
+  if ($ManagerShortcut) { $launchPaths += $ManagerShortcut }
+  $previousLaunch = $null
+  foreach ($launch in $launchPaths) {
+    $launchCase = "$Case via $([IO.Path]::GetFileName($launch))"
+    if ($previousLaunch) {
+      if (-not [SmokeWindow]::PostMessage($AppProcess.MainWindowHandle, 0x0010, [IntPtr]::Zero, [IntPtr]::Zero)) {
+        throw "$launchCase could not send WM_CLOSE to the original window."
+      }
+      Wait-ForWindowVisibility -AppProcess $AppProcess -Visible $false -Case $launchCase
+    }
+    Assert-ManagerRestore -File $launch -AppProcess $AppProcess -Case $launchCase
+    if (-not [SmokeWindow]::PostMessage($AppProcess.MainWindowHandle, 0x0010, [IntPtr]::Zero, [IntPtr]::Zero)) {
+      throw "$launchCase could not send WM_CLOSE to the original window."
+    }
+    Wait-ForWindowVisibility -AppProcess $AppProcess -Visible $false -Case $launchCase
+    Assert-ManagerRestore -File $launch -AppProcess $AppProcess -Case $launchCase
+    Write-Host "PASS: $launchCase restored the original manager through its sign-in path."
+    $previousLaunch = $launch
   }
-  Invoke-ManagerDuplicate -File $File
-  Wait-ForWindowVisibility -AppProcess $AppProcess -Visible $true -Case $Case
-  if (-not [SmokeWindow]::PostMessage($AppProcess.MainWindowHandle, 0x0010, [IntPtr]::Zero, [IntPtr]::Zero)) {
-    throw "$Case could not send WM_CLOSE to the original window."
-  }
-  Wait-ForWindowVisibility -AppProcess $AppProcess -Visible $false -Case $Case
-  Invoke-ManagerDuplicate -File $File
-  Wait-ForWindowVisibility -AppProcess $AppProcess -Visible $true -Case $Case
-  Write-Host "PASS: $Case restored the original manager after silent start and after WM_CLOSE."
 }
 
 function Test-PackagedStartup {
@@ -169,6 +327,9 @@ function Test-PackagedStartup {
         if (($timer.Elapsed - $healthySince).TotalSeconds -ge 3) {
           Write-Host "PASS: $case wrote its first-frame marker and remained alive with expected visibility."
           Assert-DatabaseLocation -Case $case
+          if ($ActivateImmediately -and (Get-ManagerRestoreCount) -lt 1) {
+            throw "$case did not handle the early restore request in Dart."
+          }
           if ($Mode -eq 'manager' -and $Silent -and -not $ActivateImmediately) {
             Test-ManagerReactivation -File $file -AppProcess $process -Case $case
           }
