@@ -1,8 +1,10 @@
 import 'dart:io';
 
+import 'package:kol_hashiurim/utils/managed_path_operations.dart';
 import 'package:path/path.dart' as p;
 
 const databaseName = 'kol_hashiurim.sqlite';
+const _sqliteSidecarSuffixes = ['-wal', '-shm', '-journal'];
 const legacyDatabaseName = 'torah_shiurim.sqlite';
 
 bool isWaitingRoomStagedName(String name) =>
@@ -15,7 +17,10 @@ bool isWaitingRoomStagedName(String name) =>
 Future<File> resolveWindowsDatabaseFile({
   required Directory documents,
   required Directory localAppData,
+  bool requireExisting = false,
 }) async {
+  // Documents is supplied by the OS and can legitimately be redirected.
+  // Don't apply the app-owned path rules to the configured folder itself.
   final documentsEntries = await _entries(documents);
   final existingDocuments =
       await _existingDatabase(documentsEntries, databaseName) ??
@@ -38,6 +43,9 @@ Future<File> resolveWindowsDatabaseFile({
   }
   if (existingDocuments != null) return existingDocuments;
   if (existingLocal != null) return existingLocal;
+  if (requireExisting) {
+    throw FileSystemException('The existing KolHaShiurim database is missing.');
+  }
 
   final directory = Directory(
     p.join(localAppData.path, 'KolHaShiurim', 'data'),
@@ -55,9 +63,19 @@ Future<Map<String, FileSystemEntity>> _entries(Directory directory) async => {
 
 Future<Directory?> _childDirectory(Directory parent, String name) async {
   final entry = (await _entries(parent))[name.toLowerCase()];
-  // A junction/symlink may point to the chosen data location. Follow it on the
-  // subsequent listing, which fails if the target is unavailable or not a folder.
-  return entry == null ? null : Directory(entry.path);
+  if (entry == null) return null;
+  await _requireOrdinaryEntry(entry.path, FileSystemEntityType.directory);
+  return Directory(entry.path);
+}
+
+Future<void> _requireOrdinaryEntry(
+  String path,
+  FileSystemEntityType expected,
+) async {
+  if (await FileSystemEntity.type(path, followLinks: false) != expected ||
+      !isOrdinaryManagedEntry(path)) {
+    throw FileSystemException('Expected an ordinary SQLite data entry', path);
+  }
 }
 
 Future<File?> _existingDatabase(
@@ -66,21 +84,19 @@ Future<File?> _existingDatabase(
 ) async {
   final database = entries[name];
   if (database != null) {
-    if (await FileSystemEntity.type(database.path) !=
-        FileSystemEntityType.file) {
-      throw FileSystemException('Expected a database file', database.path);
-    }
-    return File(database.path);
+    await _requireOrdinaryEntry(database.path, FileSystemEntityType.file);
   }
-  for (final suffix in ['-wal', '-shm', '-journal']) {
+  for (final suffix in _sqliteSidecarSuffixes) {
     final sidecar = entries['$name$suffix'];
-    if (sidecar != null) {
+    if (sidecar == null) continue;
+    if (database == null) {
       throw FileSystemException(
         'Found a database sidecar without its matching database; '
         'no new database was created.',
         sidecar.path,
       );
     }
+    await _requireOrdinaryEntry(sidecar.path, FileSystemEntityType.file);
   }
-  return null;
+  return database == null ? null : File(database.path);
 }
