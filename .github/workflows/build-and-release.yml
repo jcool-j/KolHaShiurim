@@ -162,14 +162,14 @@ jobs:
           $ErrorActionPreference = 'Stop'
           $portable = Join-Path $env:RUNNER_TEMP 'kol-hashiurim-portable'
           Expand-Archive -LiteralPath "kol-hashiurim-${env:RELEASE_TAG}-windows-portable.zip" -DestinationPath $portable
-          & .github/scripts/smoke-windows.ps1 -PackageRoot $portable -PackageLabel 'Portable ZIP'
+          & .github/scripts/smoke-windows.ps1 -PackageRoot $portable -PackageLabel 'Portable ZIP' -StorageCase Fresh
 
           $installed = Join-Path $env:RUNNER_TEMP 'kol-hashiurim-installed'
           $setup = Join-Path $PWD "kol-hashiurim-${env:RELEASE_TAG}-windows-setup.exe"
           $installArgs = '/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /SP- /TASKS="" /DIR="' + $installed + '"'
           $result = Start-Process -FilePath $setup -ArgumentList $installArgs -Wait -PassThru
           if ($result.ExitCode -ne 0) { throw "Installer failed with exit code $($result.ExitCode)." }
-          & .github/scripts/smoke-windows.ps1 -PackageRoot $installed -PackageLabel 'Installer'
+          & .github/scripts/smoke-windows.ps1 -PackageRoot $installed -PackageLabel 'Installer' -StorageCase ExistingDocuments
 
       - name: Upload Windows files
         uses: actions/upload-artifact@v4
