@@ -31,6 +31,12 @@ PrivilegesRequired=admin
 [Languages]
 Name: "he"; MessagesFile: "compiler:Languages\Hebrew.isl"
 
+; The machine-wide uninstaller runs elevated and may be using another
+; administrator profile. Disclose logical locations, never expand or
+; delete per-user paths here. Inno skips this confirmation in silent modes.
+[Messages]
+he.ConfirmUninstall=להסיר את %1 ואת קיצורי הדרך שלה?%n%nנתוני המשתמש והיומנים יישארו בחשבון Windows שבו נעשה שימוש בתוכנה:%n‎%%LOCALAPPDATA%%\KolHaShiurim\data‎ (מסד הנתונים וההגדרות)%n‎%%LOCALAPPDATA%%\KolHaShiurim\waiting-room‎ (הקלטות מחדר ההמתנה)%n‎%%APPDATA%%\ze-kal\KolHaShiurim\logs‎ (יומנים)%n%nגם מסדי נתונים ישנים והקלטות מחדר ההמתנה עשויים להישאר בתיקיית Documents.%nהסרת ההתקנה אינה יכולה לוודא באיזה חשבון נשמרו הנתונים ולכן לא תמחק אותם. אם רוצים להסיר אותם ידנית, יש לעשות זאת מהחשבון שבו השתמשתם בתוכנה, אחרי גיבוי.
+
 [Tasks]
 Name: "startmenuicon"; Description: "צור קיצור דרך בתפריט ההתחלה"
 Name: "desktopicon"; Description: "צור קיצור דרך על שולחן העבודה"
@@ -43,8 +49,8 @@ Source: "..\README.md"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\docs\מדריך שימוש.md"; DestDir: "{app}\docs"; Flags: ignoreversion
 
 [Icons]
-Name: "{group}\קול השיעורים"; Filename: "{app}\kol_hashiurim.exe"; Tasks: startmenuicon
-Name: "{commondesktop}\קול השיעורים"; Filename: "{app}\kol_hashiurim.exe"; Tasks: desktopicon
+Name: "{group}\קול השיעורים"; Filename: "{app}\kol_hashiurim.exe"; WorkingDir: "{app}"; Tasks: startmenuicon
+Name: "{commondesktop}\קול השיעורים"; Filename: "{app}\kol_hashiurim.exe"; WorkingDir: "{app}"; Tasks: desktopicon
 Name: "{group}\קול השיעורים - העלאת שיעורים"; Filename: "{app}\kol_hashiurim_uploader.exe"; Tasks: startmenuicon
 Name: "{commondesktop}\קול השיעורים - העלאת שיעורים"; Filename: "{app}\kol_hashiurim_uploader.exe"; Tasks: desktopicon
 Name: "{commonstartup}\קול השיעורים"; Filename: "{app}\kol_hashiurim.exe"; WorkingDir: "{app}"; Parameters: "--silent"
