@@ -112,7 +112,6 @@ class _FileManagerScreenState extends ConsumerState<FileManagerScreen> {
   File? _preview;
   Timer? _previewPermissionTimer;
   int _previewRequest = 0;
-  bool _checkingPreviewPermission = false;
 
   @override
   void initState() {
@@ -161,7 +160,9 @@ class _FileManagerScreenState extends ConsumerState<FileManagerScreen> {
     if (root == null) return;
     setState(_clearPreview);
     final request = _previewRequest;
-    if (!await _mayManage(root, previewRequest: request)) {
+    if (!await _mayManage(root, previewRequest: request) ||
+        !mounted ||
+        _previewRequest != request) {
       return;
     }
     if (!_canOpenPreview(root, file)) {
@@ -172,37 +173,53 @@ class _FileManagerScreenState extends ConsumerState<FileManagerScreen> {
     // Manager and uploader use separate SQLite connections. A Drift stream
     // need not see an external permissions edit. Check only while a preview
     // is open, including while paused, and don't overlap slow reads.
-    _previewPermissionTimer = Timer.periodic(const Duration(seconds: 2), (_) {
-      unawaited(_checkPreviewPermission());
+    _schedulePreviewPermissionCheck(root, file, request);
+  }
+
+  bool _isCurrentPreview(ManageableRoot root, File file, int request) =>
+      mounted &&
+      _previewRequest == request &&
+      _root == root &&
+      _preview == file;
+
+  void _schedulePreviewPermissionCheck(
+    ManageableRoot root,
+    File file,
+    int request,
+  ) {
+    if (!_isCurrentPreview(root, file, request)) return;
+    _previewPermissionTimer = Timer(const Duration(seconds: 2), () {
+      _previewPermissionTimer = null;
+      unawaited(_checkPreviewPermission(root, file, request));
     });
   }
 
-  Future<void> _checkPreviewPermission() async {
-    final root = _root;
-    final file = _preview;
-    if (root == null || file == null || _checkingPreviewPermission) return;
-    _checkingPreviewPermission = true;
-    try {
-      if (!await _mayManage(root, previewRequest: _previewRequest) ||
-          !mounted ||
-          _preview != file) {
-        return;
-      }
-      if (!_canOpenPreview(root, file)) {
+  Future<void> _checkPreviewPermission(
+    ManageableRoot root,
+    File file,
+    int request,
+  ) async {
+    if (!await _authorizePlayerOpen(root, file, request: request)) {
+      if (_isCurrentPreview(root, file, request)) {
         setState(_clearPreview);
         _showMessage('הקובץ אינו זמין להאזנה בתיקייה זו.');
       }
-    } finally {
-      _checkingPreviewPermission = false;
+      return;
     }
+    // Schedule only after the read finishes. A closed or superseded preview
+    // cannot touch the new preview or recreate a timer during teardown.
+    _schedulePreviewPermissionCheck(root, file, request);
   }
 
-  Future<bool> _authorizePlayerOpen(ManageableRoot root, File file) async {
-    if (!mounted || _preview != file) return false;
-    final allowed = await _mayManage(root, previewRequest: _previewRequest);
+  Future<bool> _authorizePlayerOpen(
+    ManageableRoot root,
+    File file, {
+    required int request,
+  }) async {
+    if (!_isCurrentPreview(root, file, request)) return false;
+    final allowed = await _mayManage(root, previewRequest: request);
     return allowed &&
-        mounted &&
-        _preview == file &&
+        _isCurrentPreview(root, file, request) &&
         _canOpenPreview(root, file);
   }
 
@@ -247,24 +264,26 @@ class _FileManagerScreenState extends ConsumerState<FileManagerScreen> {
         _root == root &&
         (previewRequest == null || previewRequest == _previewRequest);
     if (!stillCurrent()) return false;
-    final auth = ref.read(authStateProvider);
-    final userId = auth.mapOrNull(user: (session) => session.user.id);
-    List<ManageableRoot> currentRoots = const [];
     try {
+      final auth = ref.read(authStateProvider);
+      final userId = auth.mapOrNull(user: (session) => session.user.id);
       if (userId != null) {
         final grants = await ref
             .read(databaseProvider)
             .currentUploadPermissions(userId);
-        currentRoots = manageableRootsFor(grants);
+        if (!stillCurrent()) return false;
+        if (ref.read(authStateProvider) == auth &&
+            manageableRootsFor(grants).any(
+              (grant) => grant.identity == root.identity,
+            )) {
+          return true;
+        }
       }
     } catch (_) {
-      // A failed permission check must never permit access.
+      // A failed read, including a provider scope that has been disposed,
+      // cannot grant access. The active preview is cleared below.
     }
     if (!stillCurrent()) return false;
-    if (ref.read(authStateProvider) == auth &&
-        currentRoots.any((grant) => grant.identity == root.identity)) {
-      return true;
-    }
     // Separate manager/uploader connections can leave the permission stream
     // stale. Clear what is displayed before asking it for a fresh snapshot.
     ++_loadId;
@@ -517,6 +536,7 @@ class _FileManagerScreenState extends ConsumerState<FileManagerScreen> {
       });
     }
     final preview = isCurrent ? _preview : null;
+    final previewRequest = _previewRequest;
     final root = _root;
     return Scaffold(
       appBar: AppBar(
@@ -634,8 +654,11 @@ class _FileManagerScreenState extends ConsumerState<FileManagerScreen> {
                           key: ObjectKey(preview),
                           file: preview,
                           readOnlyFile: true,
-                          beforeOpenFile: () =>
-                              _authorizePlayerOpen(root, preview),
+                          beforeOpenFile: () => _authorizePlayerOpen(
+                            root,
+                            preview,
+                            request: previewRequest,
+                          ),
                           onPlaybackFailure: (reason) => unawaited(
                             ref.read(logServiceProvider).logWarning(
                               'Managed audio preview: $reason',
