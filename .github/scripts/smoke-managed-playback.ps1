@@ -29,10 +29,25 @@ try {
   }
   Push-Location (Join-Path $PSScriptRoot '../../src')
   try {
-    flutter test --no-pub -d windows integration_test/managed_playback_test.dart "--dart-define=KHS_PLAYBACK_FIXTURE=$root"
-    if ($LASTEXITCODE -ne 0) { throw 'Native managed playback failed.' }
+    # Preserve the tool's stdout/stderr in the workflow log as well as app-side
+    # diagnostics. Expanded mode avoids overwriting the progress line.
+    flutter test --reporter expanded --no-pub -d windows integration_test/managed_playback_test.dart "--dart-define=KHS_PLAYBACK_FIXTURE=$root"
+    $flutterExit = $LASTEXITCODE
+    if ($flutterExit -ne 0) { throw "Native managed playback failed (Flutter exit $flutterExit)." }
   } finally {
-    Pop-Location
+    try {
+      $diagnostics = Join-Path $root 'playback-diagnostics.txt'
+      if (Test-Path -LiteralPath $diagnostics -PathType Leaf) {
+        Write-Host 'Managed playback stage and failure diagnostics:'
+        Write-Host (Get-Content -LiteralPath $diagnostics -Raw -Encoding UTF8)
+      } else {
+        Write-Host 'Managed playback did not write an app-side stage marker; see Flutter output above.'
+      }
+    } catch {
+      Write-Warning "Could not read managed playback diagnostics: $_"
+    } finally {
+      Pop-Location
+    }
   }
 } finally {
   if (Test-Path -LiteralPath $root) { Remove-Item -LiteralPath $root -Recurse -Force }
