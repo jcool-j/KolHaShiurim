@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:io';
 import 'dart:typed_data';
 
@@ -22,6 +23,22 @@ class _TestAuth extends AuthStateNotifier {
   _TestAuth(super.ref) : super(enableDevicePolling: false);
 
   void setSession(AppUserState session) => state = session;
+}
+
+class _GatedPermissionsDatabase extends AppDatabase {
+  _GatedPermissionsDatabase(super.executor) : super.forTesting();
+
+  Completer<void>? nextPermissionRead;
+  int startedReads = 0;
+
+  @override
+  Future<List<UserPermissionInfo>> currentUploadPermissions(int userId) async {
+    startedReads++;
+    final gate = nextPermissionRead;
+    nextPermissionRead = null;
+    await gate?.future;
+    return super.currentUploadPermissions(userId);
+  }
 }
 
 Future<void> _pumpUntil(WidgetTester tester, Finder finder) async {
@@ -259,7 +276,7 @@ void main() {
     final linkPath = path.join(allowed.path, 'Alias.mp3');
     if (!Platform.isWindows) Link(linkPath).createSync(outside.path);
     final dbFile = File(path.join(base.path, 'test.db'));
-    final uploaderDb = AppDatabase.forTesting(NativeDatabase(dbFile));
+    final uploaderDb = _GatedPermissionsDatabase(NativeDatabase(dbFile));
     final managerDb = AppDatabase.forTesting(NativeDatabase(dbFile));
     addTearDown(() async {
       await uploaderDb.close();
@@ -472,6 +489,27 @@ void main() {
     expect(lesson.readAsStringSync(), 'lesson');
     expect(notes.readAsStringSync(), 'notes');
     expect(outside.readAsStringSync(), 'outside');
+
+    await tester.runAsync(() => setGrant(managerDb, true));
+    await openManager();
+    await openPlayer();
+    final inFlightPlayer = audio.latestPlayerId!;
+    final gate = Completer<void>();
+    uploaderDb.nextPermissionRead = gate;
+    final count = uploaderDb.startedReads;
+    await tester.pump(const Duration(seconds: 2));
+    expect(uploaderDb.startedReads, count + 1);
+    expect(uploaderDb.nextPermissionRead, isNull);
+    // Cancel with a permission read still in flight, then let that exact read
+    // finish. It may not reschedule polling or touch the unmounted widget.
     await tester.pumpWidget(const SizedBox.shrink());
+    await expectDisposed(inFlightPlayer);
+    gate.complete();
+    await tester.runAsync(
+      () => Future<void>.delayed(const Duration(milliseconds: 30)),
+    );
+    await tester.pump(const Duration(seconds: 4));
+    expect(uploaderDb.startedReads, count + 1);
+    expect(tester.takeException(), isNull);
   });
 }
