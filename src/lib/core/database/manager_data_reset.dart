@@ -73,31 +73,38 @@ class ManagerDataReset {
     }
   }
 
+  Future<File> _resolveLiveDatabase() => resolveWindowsDatabaseFile(
+    documents: documents,
+    localAppData: localAppData,
+    requireExisting: true,
+  );
+
+  Future<void> _checkActiveDatabase(String activePath, File expected) async {
+    if (activePath.isEmpty ||
+        !await FileSystemEntity.identical(activePath, expected.path)) {
+      throw StateError('The active database location changed.');
+    }
+  }
+
   Future<Directory> _run(bool Function(String?) mayReset) async {
     Directory? completeBackup;
     try {
+      // Validate the app-owned ancestors, filename and SQLite sidecars before
+      // Drift can issue a query (or open its lazy connection) for this reset.
+      final expected = await _resolveLiveDatabase();
       return await database.exclusively(() async {
         final db = database;
+        final location = await db.customSelect('PRAGMA database_list').get();
+        final dbPath = location
+            .singleWhere((row) => row.read<String>('name') == 'main')
+            .read<String>('file');
+        await _checkActiveDatabase(dbPath, expected);
         final settings = await (db.select(
           db.appSettings,
         )..where((row) => row.id.equals(1))).getSingle();
         if (!mayReset(settings.adminPasswordVerifier)) {
           throw const ManagerResetUnauthorized();
         }
-        final location = await db.customSelect('PRAGMA database_list').get();
-        final dbPath = location
-            .singleWhere((row) => row.read<String>('name') == 'main')
-            .read<String>('file');
-        final expected = await resolveWindowsDatabaseFile(
-          documents: documents,
-          localAppData: localAppData,
-        );
-        if (dbPath.isEmpty ||
-            !isOrdinaryManagedEntry(expected.path) ||
-            !await FileSystemEntity.identical(dbPath, expected.path)) {
-          throw StateError('The active database location changed.');
-        }
-
         // Do not rename or copy the live database files. SQLite builds a
         // standalone snapshot including committed WAL data; this works for
         // either legacy filename and keeps the resolver's choice unchanged.
@@ -114,6 +121,7 @@ class ManagerDataReset {
         );
         final backup = await _newBackupDirectory(protectedPaths);
         final snapshot = File(p.join(backup.path, 'database.sqlite'));
+        await _checkActiveDatabase(dbPath, await _resolveLiveDatabase());
         await db.customStatement('VACUUM main INTO ?', [snapshot.path]);
         await _flush(snapshot);
 
@@ -136,6 +144,9 @@ class ManagerDataReset {
         await manifest.rename(p.join(backup.path, 'COMPLETED.json'));
         completeBackup = backup;
 
+        // Copying staged audio can take time. Recheck the live path and
+        // sidecars before SQLite starts the write transaction.
+        await _checkActiveDatabase(dbPath, await _resolveLiveDatabase());
         await db.transaction(() async {
           if (!mayReset(settings.adminPasswordVerifier)) {
             throw const ManagerResetUnauthorized();
