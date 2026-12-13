@@ -219,7 +219,7 @@ public:
 
       std::cerr << "[just_audio_windows] Media error: " << errorMessage << std::endl;
 
-      broadcastFailure(args.ExtendedErrorCode().value, errorMessage);
+      broadcastFailure(args.ExtendedErrorCode().value, "MediaFailed: " + errorMessage);
     });
 
     // Fires when the media source has been opened. This is important because
@@ -240,7 +240,7 @@ public:
 
       std::cerr << "[just_audio_windows] Item error: " << message << std::endl;
 
-      broadcastFailure(args.Error().ExtendedError().value, message);
+      broadcastFailure(args.Error().ExtendedError().value, "ItemFailed: " + message);
     });
   }
   AudioPlayer::~AudioPlayer() {
