@@ -9,6 +9,7 @@ import 'package:kol_hashiurim/features/admin_panel/screens/admin_panel_screen.da
 import 'package:kol_hashiurim/features/user_panel/screens/user_transfer_screen.dart';
 import 'package:kol_hashiurim/features/waiting_room/waiting_room_providers.dart';
 import 'package:kol_hashiurim/features/waiting_room/waiting_room_review_screen.dart';
+import 'package:kol_hashiurim/tray/manager_dialogs.dart';
 
 final routerProvider = Provider<GoRouter>((ref) {
   final refreshListenable = ValueNotifier<int>(0);
@@ -20,6 +21,7 @@ final routerProvider = Provider<GoRouter>((ref) {
   final sender = ref.read(waitingRoomSenderBuilderProvider);
 
   return GoRouter(
+    observers: isUploader ? [] : [ref.read(managerDialogsProvider)],
     initialLocation: isUploader ? '/scan' : '/admin',
     refreshListenable: refreshListenable,
     routes: [

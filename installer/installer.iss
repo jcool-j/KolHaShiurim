@@ -43,8 +43,8 @@ Source: "..\README.md"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\docs\מדריך שימוש.md"; DestDir: "{app}\docs"; Flags: ignoreversion
 
 [Icons]
-Name: "{group}\קול השיעורים"; Filename: "{app}\kol_hashiurim.exe"; Tasks: startmenuicon
-Name: "{commondesktop}\קול השיעורים"; Filename: "{app}\kol_hashiurim.exe"; Tasks: desktopicon
+Name: "{group}\קול השיעורים"; Filename: "{app}\kol_hashiurim.exe"; WorkingDir: "{app}"; Tasks: startmenuicon
+Name: "{commondesktop}\קול השיעורים"; Filename: "{app}\kol_hashiurim.exe"; WorkingDir: "{app}"; Tasks: desktopicon
 Name: "{group}\קול השיעורים - העלאת שיעורים"; Filename: "{app}\kol_hashiurim_uploader.exe"; Tasks: startmenuicon
 Name: "{commondesktop}\קול השיעורים - העלאת שיעורים"; Filename: "{app}\kol_hashiurim_uploader.exe"; Tasks: desktopicon
 Name: "{commonstartup}\קול השיעורים"; Filename: "{app}\kol_hashiurim.exe"; WorkingDir: "{app}"; Parameters: "--silent"

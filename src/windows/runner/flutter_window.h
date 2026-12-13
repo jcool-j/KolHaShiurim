@@ -30,6 +30,9 @@ class FlutterWindow : public Win32Window {
 
  private:
   unsigned int close_watchdog_ms_ = 0;
+#ifdef KHS_MANAGER_RUNNER
+  UINT restore_message_ = 0;
+#endif
 
   // The project to run.
   flutter::DartProject project_;
