@@ -71,7 +71,7 @@ class TestPreviewAudio {
             'bufferedPosition': 0,
             'currentIndex': 0,
             'errorCode': -1,
-            'errorMessage': 'Synthetic decoder failure',
+            'errorMessage': 'MediaFailed: fixture-only path detail',
           });
           return <String, Object?>{};
         }
