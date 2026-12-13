@@ -5,6 +5,9 @@ import 'package:path/path.dart' as p;
 const databaseName = 'kol_hashiurim.sqlite';
 const legacyDatabaseName = 'torah_shiurim.sqlite';
 
+bool isWaitingRoomStagedName(String name) =>
+    name == name.trim() && RegExp(r'^[0-9a-f]{32}\.[a-z0-9]+$').hasMatch(name);
+
 /// Looks in the same known Documents folder used by older Windows releases.
 /// Keep existing databases in place so SQLite retains any uncheckpointed WAL.
 /// Store fresh databases outside Documents, under the same per-user root for
