@@ -77,4 +77,18 @@ final allowedRabbisProvider =
       );
     });
 
+// A restarted Drift watch may initially replay a cached result. Use its
+// updates as change notifications, but always read current SQLite grants
+// for the management entry, including after a cross-process denial.
+final fileManagementPermissionsProvider =
+    StreamProvider.autoDispose<List<UserPermissionInfo>>((ref) {
+      final session = ref.watch(authStateProvider).mapOrNull(user: (u) => u);
+      if (session == null) return Stream.value(const []);
+      final db = ref.watch(databaseProvider);
+      final userId = session.user.id;
+      return db
+          .watchPermissionsForUser(userId)
+          .asyncMap((_) => db.currentUploadPermissions(userId));
+    });
+
 final lastCopiedFileNameProvider = StateProvider<String?>((ref) => null);
