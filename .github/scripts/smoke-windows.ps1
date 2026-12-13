@@ -1,7 +1,8 @@
 param(
   [Parameter(Mandatory)] [string] $PackageRoot,
   [Parameter(Mandatory)] [string] $PackageLabel,
-  [Parameter(Mandatory)] [ValidateSet("Fresh", "ExistingDocuments")] [string] $StorageCase
+  [Parameter(Mandatory)] [ValidateSet("Fresh", "ExistingDocuments")] [string] $StorageCase,
+  [string] $ManagerShortcut
 )
 
 $ErrorActionPreference = 'Stop'
@@ -76,6 +77,17 @@ public static class SmokeWindow {
 }
 '@
 
+if ($ManagerShortcut) {
+  $ManagerShortcut = (Resolve-Path -LiteralPath $ManagerShortcut).Path
+  $shell = New-Object -ComObject WScript.Shell
+  $shortcut = $shell.CreateShortcut($ManagerShortcut)
+  $expectedTarget = Join-Path $PackageRoot 'kol_hashiurim.exe'
+  if ($shortcut.TargetPath -ne $expectedTarget -or $shortcut.Arguments -or
+      $shortcut.WorkingDirectory -ne $PackageRoot) {
+    throw 'The installed desktop shortcut does not launch the packaged manager normally.'
+  }
+}
+
 function Wait-ForWindowVisibility {
   param([Diagnostics.Process] $AppProcess, [bool] $Visible, [string] $Case)
   $deadline = [Diagnostics.Stopwatch]::StartNew()
@@ -89,10 +101,15 @@ function Wait-ForWindowVisibility {
 }
 
 function Invoke-ManagerDuplicate {
-  param([string] $File, [switch] $Silent)
-  $start = @{ FilePath = $File; WorkingDirectory = $PackageRoot; PassThru = $true }
+  param([string] $File, [switch] $Silent, [switch] $ShortSilent)
+  $start = @{ FilePath = $File; PassThru = $true }
+  if ([IO.Path]::GetExtension($File) -ne '.lnk') {
+    $start.WorkingDirectory = $PackageRoot
+  }
   if ($Silent) { $start.ArgumentList = '--silent' }
+  if ($ShortSilent) { $start.ArgumentList = '-s' }
   $duplicate = Start-Process @start
+  if (-not $duplicate) { throw 'Shell did not return a process for the second launch.' }
   try {
     if (-not $duplicate.WaitForExit(6000)) { throw 'Second manager did not exit.' }
     if ($duplicate.ExitCode -ne 0) { throw "Second manager failed: $($duplicate.ExitCode)." }
@@ -102,24 +119,67 @@ function Invoke-ManagerDuplicate {
   }
 }
 
+function Get-ManagerRestoreCount {
+  if (Test-Path -LiteralPath $log) {
+    try {
+      return @(Select-String -LiteralPath $log -Encoding UTF8 -SimpleMatch 'Manager restored by second launch.').Count
+    } catch [System.IO.IOException] {}
+  }
+  return 0
+}
+
+function Assert-ManagerRestore {
+  param([string] $File, [Diagnostics.Process] $AppProcess, [string] $Case)
+  $previousCount = Get-ManagerRestoreCount
+  Invoke-ManagerDuplicate -File $File
+  Wait-ForWindowVisibility -AppProcess $AppProcess -Visible $true -Case $Case
+  $timer = [Diagnostics.Stopwatch]::StartNew()
+  while ((Get-ManagerRestoreCount) -le $previousCount) {
+    if ($timer.Elapsed.TotalSeconds -ge 12) {
+      throw "$Case revealed the window without going through the manager's restore handler."
+    }
+    Start-Sleep -Milliseconds 100
+  }
+  $managers = @(Get-Process -Name 'kol_hashiurim' -ErrorAction SilentlyContinue)
+  if ($managers.Count -ne 1 -or $managers[0].Id -ne $AppProcess.Id) {
+    throw "$Case did not keep exactly the original manager process."
+  }
+}
+
 function Test-ManagerReactivation {
   param([string] $File, [Diagnostics.Process] $AppProcess, [string] $Case)
-  # A second Startup entry must not reveal the manager. Starting the same
-  # executable without arguments mirrors the installed desktop shortcut.
+  # A second Startup entry must not reveal the manager.
   Invoke-ManagerDuplicate -File $File -Silent
-  $AppProcess.Refresh()
-  if ($AppProcess.HasExited -or $AppProcess.MainWindowHandle -ne [IntPtr]::Zero) {
-    throw "$Case did not remain alive and hidden after a silent duplicate."
+  Invoke-ManagerDuplicate -File $File -ShortSilent
+  $quiet = [Diagnostics.Stopwatch]::StartNew()
+  do {
+    $AppProcess.Refresh()
+    if ($AppProcess.HasExited -or $AppProcess.MainWindowHandle -ne [IntPtr]::Zero -or
+        (Get-ManagerRestoreCount) -ne 0) {
+      throw "$Case did not remain alive and hidden after silent duplicates."
+    }
+    Start-Sleep -Milliseconds 100
+  } while ($quiet.Elapsed.TotalSeconds -lt 1)
+  $launchPaths = @($File)
+  if ($ManagerShortcut) { $launchPaths += $ManagerShortcut }
+  $previousLaunch = $null
+  foreach ($launch in $launchPaths) {
+    $launchCase = "$Case via $([IO.Path]::GetFileName($launch))"
+    if ($previousLaunch) {
+      if (-not [SmokeWindow]::PostMessage($AppProcess.MainWindowHandle, 0x0010, [IntPtr]::Zero, [IntPtr]::Zero)) {
+        throw "$launchCase could not send WM_CLOSE to the original window."
+      }
+      Wait-ForWindowVisibility -AppProcess $AppProcess -Visible $false -Case $launchCase
+    }
+    Assert-ManagerRestore -File $launch -AppProcess $AppProcess -Case $launchCase
+    if (-not [SmokeWindow]::PostMessage($AppProcess.MainWindowHandle, 0x0010, [IntPtr]::Zero, [IntPtr]::Zero)) {
+      throw "$launchCase could not send WM_CLOSE to the original window."
+    }
+    Wait-ForWindowVisibility -AppProcess $AppProcess -Visible $false -Case $launchCase
+    Assert-ManagerRestore -File $launch -AppProcess $AppProcess -Case $launchCase
+    Write-Host "PASS: $launchCase restored the original manager through its sign-in path."
+    $previousLaunch = $launch
   }
-  Invoke-ManagerDuplicate -File $File
-  Wait-ForWindowVisibility -AppProcess $AppProcess -Visible $true -Case $Case
-  if (-not [SmokeWindow]::PostMessage($AppProcess.MainWindowHandle, 0x0010, [IntPtr]::Zero, [IntPtr]::Zero)) {
-    throw "$Case could not send WM_CLOSE to the original window."
-  }
-  Wait-ForWindowVisibility -AppProcess $AppProcess -Visible $false -Case $Case
-  Invoke-ManagerDuplicate -File $File
-  Wait-ForWindowVisibility -AppProcess $AppProcess -Visible $true -Case $Case
-  Write-Host "PASS: $Case restored the original manager after silent start and after WM_CLOSE."
 }
 
 function Test-PackagedStartup {
@@ -169,6 +229,9 @@ function Test-PackagedStartup {
         if (($timer.Elapsed - $healthySince).TotalSeconds -ge 3) {
           Write-Host "PASS: $case wrote its first-frame marker and remained alive with expected visibility."
           Assert-DatabaseLocation -Case $case
+          if ($ActivateImmediately -and (Get-ManagerRestoreCount) -lt 1) {
+            throw "$case did not handle the early restore request in Dart."
+          }
           if ($Mode -eq 'manager' -and $Silent -and -not $ActivateImmediately) {
             Test-ManagerReactivation -File $file -AppProcess $process -Case $case
           }
