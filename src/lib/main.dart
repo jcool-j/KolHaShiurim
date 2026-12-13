@@ -1,13 +1,16 @@
-import 'package:kol_hashiurim/features/waiting_room/waiting_room_providers.dart';
-import 'package:kol_hashiurim/features/waiting_room/waiting_room_sender_screen.dart';
+import 'dart:io' show Platform;
+
 import 'package:flutter/material.dart';
 import 'package:kol_hashiurim/core/app_mode.dart';
 import 'package:flutter_localizations/flutter_localizations.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:kol_hashiurim/core/providers/providers.dart';
 import 'package:kol_hashiurim/core/router/router.dart';
+import 'package:kol_hashiurim/features/waiting_room/waiting_room_providers.dart';
+import 'package:kol_hashiurim/features/waiting_room/waiting_room_sender_screen.dart';
 import 'package:kol_hashiurim/sponsor_banner.dart';
 import 'package:kol_hashiurim/tray/admin_elevation.dart';
+import 'package:kol_hashiurim/tray/manager_activation.dart';
 import 'package:kol_hashiurim/tray/tray_initializer.dart';
 import 'package:kol_hashiurim/tray/window_actions.dart';
 import 'package:window_manager/window_manager.dart';
@@ -60,32 +63,7 @@ void main(List<String> args) async {
       title: isUploader ? 'קול השיעורים - העלאה' : 'קול השיעורים',
     );
 
-    if (isUploader) {
-      // Uploader program: no tray, no hidden start. The window opens on the
-      // scan screen, which looks for an authorized device.
-      await windowManager.waitUntilReadyToShow(windowOptions, () async {});
-    } else {
-      await windowManager.waitUntilReadyToShow(windowOptions, () async {
-        try {
-          if (startSilently) {
-            logService.logInfo(
-              'Application starting silently: keeping window hidden.',
-            );
-            // The native manager window is created hidden. Do not hide it
-            // here: an ordinary second launch may already have revealed it.
-          } else {
-            logService.logInfo(
-              'Application starting normally: showing window.',
-            );
-            await windowManager.show();
-            await windowManager.focus();
-            container.read(authStateProvider.notifier).loginAsAdmin();
-          }
-        } catch (e, st) {
-          logService.logError('Error while handling readyToShow: $e\n$st');
-        }
-      });
-    }
+    await windowManager.waitUntilReadyToShow(windowOptions);
 
     WindowActions.isUploader = isUploader;
     await WindowActions.init();
@@ -98,10 +76,6 @@ void main(List<String> args) async {
       container.read(authStateProvider.notifier).logout();
     };
 
-    if (!isUploader) {
-      await TrayInitializer(container).init();
-    }
-
     final router = container.read(routerProvider);
     WindowActions.router = router;
     if (isUploader) {
@@ -109,22 +83,41 @@ void main(List<String> args) async {
     }
 
     await container.read(databaseProvider).getAppSettings();
+    if (!isUploader) {
+      // Resolve the lock state before the Manager's first frame or any restore.
+      await container.read(appSettingsProvider.future);
+    }
     logService.logInfo('App settings loaded.');
 
     runApp(
       UncontrolledProviderScope(container: container, child: const MyApp()),
     );
+    await WidgetsBinding.instance.endOfFrame;
 
-    WidgetsBinding.instance.addPostFrameCallback((_) {
-      final mode = isUploader ? 'uploader' : 'manager';
-      logService.logInfo('Startup ready: $mode');
-    });
+    if (!isUploader) {
+      final auth = container.read(authStateProvider.notifier);
+      // Register tray and shortcut handlers only after the router is mounted
+      // and its first frame has rendered the correct lock state.
+      await TrayInitializer(container).init();
+      if (Platform.isWindows) {
+        // Flutter retains the newest shortcut request until Dart listens.
+        listenForManagerActivation(() async {
+          await auth.loginAsAdmin();
+          await logService.logInfo('Manager restored by second launch.');
+        });
+      }
+      if (!startSilently) {
+        await auth.loginAsAdmin();
+      }
+    }
+    final mode = isUploader ? 'uploader' : 'manager';
+    await logService.logInfo('Startup ready: $mode');
 
-    if (!isUploader && !startSilently) {
+    if (!isUploader &&
+        !startSilently &&
+        container.read(authStateProvider).isAdmin) {
       // Serial changes need administrator rights: ask once, up front.
-      WidgetsBinding.instance.addPostFrameCallback((_) {
-        askForAdminIfNeeded(router.routerDelegate.navigatorKey.currentContext);
-      });
+      askForAdminIfNeeded(router.routerDelegate.navigatorKey.currentContext);
     }
   } catch (error, stack) {
     await logService.logError('Startup failed.', error, stack);
