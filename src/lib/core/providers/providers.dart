@@ -7,6 +7,7 @@ import 'package:kol_hashiurim/services/file_service.dart';
 import 'package:kol_hashiurim/services/log_service.dart';
 import 'package:kol_hashiurim/services/uploader_sign_in.dart';
 import 'package:kol_hashiurim/models/device_info.dart';
+import 'package:kol_hashiurim/tray/manager_dialogs.dart';
 import 'package:kol_hashiurim/tray/window_actions.dart';
 
 final databaseProvider = Provider<AppDatabase>((_) => AppDatabase());
@@ -213,10 +214,11 @@ class AuthStateNotifier extends StateNotifier<AppUserState> {
     );
     _deviceService.stopPolling();
     state = const AppUserState.admin();
-    WindowActions.showAdminPanel();
+    await WindowActions.showAdminPanel();
   }
 
   void logout() {
+    _ref.read(adminSessionGenerationProvider.notifier).state++;
     _ref.read(adminUnlockedProvider.notifier).state = false;
     _logService.logUserActivity('User logged out. Resuming device polling.');
     state = const AppUserState.loggedOut();
@@ -226,7 +228,8 @@ class AuthStateNotifier extends StateNotifier<AppUserState> {
       return;
     }
     // The manager program does not watch devices, so nothing restarts here.
-    WindowActions.hide(resizeToAdmin: false);
+    final dialogsDismissed = _ref.read(managerDialogsProvider).dismissAll();
+    WindowActions.hide(dialogsDismissed: dialogsDismissed);
   }
 }
 
@@ -245,6 +248,9 @@ final allDevicesProvider = StreamProvider<List<DeviceWithUser>>((ref) {
 /// True after the admin entered the manager password in this session.
 /// Irrelevant while no admin password is set in the app settings.
 final adminUnlockedProvider = StateProvider<bool>((ref) => false);
+
+/// Invalidates a password check that started before the window logged out.
+final adminSessionGenerationProvider = StateProvider<int>((ref) => 0);
 
 final appSettingsProvider = StreamProvider<AppSetting>((ref) {
   return ref.watch(databaseProvider).watchAppSettings();
