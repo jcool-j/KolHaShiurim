@@ -65,6 +65,21 @@ bool _isValidManagedName(String name) =>
     !name.endsWith('.') &&
     !name.endsWith(' ');
 
+/// Explorer-style initial selection: leave the final file extension intact.
+TextEditingValue managedRenameEditingValue(
+  String name, {
+  required bool isFile,
+}) {
+  final extension = isFile ? p.extension(name) : '';
+  return TextEditingValue(
+    text: name,
+    selection: TextSelection(
+      baseOffset: 0,
+      extentOffset: name.length - extension.length,
+    ),
+  );
+}
+
 /// File management screen for users with full read/write permission (#14):
 /// browse the permitted folders, create subfolders, rename and delete.
 class FileManagerScreen extends ConsumerStatefulWidget {
@@ -281,7 +296,7 @@ class _FileManagerScreenState extends ConsumerState<FileManagerScreen> {
     final name = await _promptText(
       title: 'שינוי שם',
       label: 'שם חדש',
-      initial: oldName,
+      initial: managedRenameEditingValue(oldName, isFile: entity is File),
     );
     if (!mounted ||
         name == null ||
@@ -372,32 +387,12 @@ class _FileManagerScreenState extends ConsumerState<FileManagerScreen> {
   Future<String?> _promptText({
     required String title,
     required String label,
-    String? initial,
-  }) {
-    final controller = TextEditingController(text: initial);
-    return showDialog<String>(
-      context: context,
-      builder: (context) => AlertDialog(
-        title: Text(title),
-        content: TextField(
-          controller: controller,
-          autofocus: true,
-          decoration: InputDecoration(labelText: label),
-          onSubmitted: (value) => Navigator.of(context).pop(value),
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.of(context).pop(),
-            child: const Text('ביטול'),
-          ),
-          FilledButton(
-            onPressed: () => Navigator.of(context).pop(controller.text),
-            child: const Text('אישור'),
-          ),
-        ],
-      ),
-    );
-  }
+    TextEditingValue? initial,
+  }) => showDialog<String>(
+    context: context,
+    builder: (context) =>
+        _ManagedTextDialog(title: title, label: label, initial: initial),
+  );
 
   void _showMessage(String message) {
     if (!mounted) return;
@@ -547,4 +542,52 @@ class _FileManagerScreenState extends ConsumerState<FileManagerScreen> {
       ),
     );
   }
+}
+
+class _ManagedTextDialog extends StatefulWidget {
+  const _ManagedTextDialog({
+    required this.title,
+    required this.label,
+    this.initial,
+  });
+
+  final String title;
+  final String label;
+  final TextEditingValue? initial;
+
+  @override
+  State<_ManagedTextDialog> createState() => _ManagedTextDialogState();
+}
+
+class _ManagedTextDialogState extends State<_ManagedTextDialog> {
+  late final _controller = TextEditingController.fromValue(widget.initial);
+
+  @override
+  void dispose() {
+    _controller.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) => AlertDialog(
+    title: Text(widget.title),
+    content: TextField(
+      controller: _controller,
+      autofocus: true,
+      // Desktop TextField otherwise replaces the preset selection on autofocus.
+      selectAllOnFocus: false,
+      decoration: InputDecoration(labelText: widget.label),
+      onSubmitted: (value) => Navigator.of(context).pop(value),
+    ),
+    actions: [
+      TextButton(
+        onPressed: () => Navigator.of(context).pop(),
+        child: const Text('ביטול'),
+      ),
+      FilledButton(
+        onPressed: () => Navigator.of(context).pop(_controller.text),
+        child: const Text('אישור'),
+      ),
+    ],
+  );
 }
