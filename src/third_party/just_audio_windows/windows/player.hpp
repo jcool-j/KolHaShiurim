@@ -1,5 +1,6 @@
 #pragma comment(lib, "windowsapp")
 
+#include <exception>
 #include <functional>
 #include <chrono>
 #include <optional>
@@ -340,8 +341,10 @@ public:
 
       try {
         loadSource(*audioSourceData);
-      } catch (char* error) {
-        return result->Error("load_error", error);
+      } catch (winrt::hresult_error const& error) {
+        return result->Error("load_error", winrt::to_string(error.message()));
+      } catch (std::exception const& error) {
+        return result->Error("load_error", error.what());
       }
 
       if (initialIndex != nullptr) {
@@ -592,10 +595,17 @@ public:
       const std::string* type = std::get_if<std::string>(ValueOrNull(source, "type"));
       if (type->compare("progressive") == 0 || type->compare("dash") == 0 || type->compare("hls") == 0) {
           const auto* uri = std::get_if<std::string>(ValueOrNull(source, "uri"));
-          std::string decodedUri;
-          UrlDecode(*uri, decodedUri); 
+          std::string sourceUri;
+          if (uri->rfind("file:", 0) == 0) {
+              // Dart has already escaped each file-URI segment. Decoding it
+              // before WinRT parses it can reinterpret filename characters
+              // (+, #, %, etc.) and open a different path than was checked.
+              sourceUri = *uri;
+          } else {
+              UrlDecode(*uri, sourceUri);
+          }
           return MediaSource::CreateFromUri(
-              Uri(TO_WIDESTRING(decodedUri)) 
+              Uri(TO_WIDESTRING(sourceUri))
           );
       }
       else {

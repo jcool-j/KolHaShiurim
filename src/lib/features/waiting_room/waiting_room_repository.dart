@@ -3,6 +3,7 @@ import 'dart:math';
 
 import 'package:drift/drift.dart';
 import 'package:kol_hashiurim/core/database/database.dart';
+import 'package:kol_hashiurim/core/database/database_paths.dart';
 import 'package:kol_hashiurim/services/file_service.dart';
 import 'package:kol_hashiurim/services/password_verifier.dart';
 import 'package:kol_hashiurim/utils/file_name_sanitizer.dart';
@@ -376,7 +377,7 @@ class WaitingRoomRepository {
   }
 
   Future<File> _stagedFile(WaitingRoomRequest row) async {
-    if (!RegExp(r'^[0-9a-f]{32}\.[a-z0-9]+$').hasMatch(row.stagedName)) {
+    if (!isWaitingRoomStagedName(row.stagedName)) {
       throw StateError('Invalid staging reference.');
     }
     final root = await _stageRoot();

@@ -80,6 +80,69 @@ void main() {
     },
   );
 
+  group('classifyVolumeIdFailure', () {
+    test('success is not a failure', () {
+      expect(classifyVolumeIdFailure(ProcessResult(1, 0, '', '')), isNull);
+    });
+
+    test('first-run Sysinternals license requirement is detected', () {
+      for (final result in [
+        ProcessResult(
+          1,
+          1,
+          'Volumeid v2.1 - Sets disk volume id\r\n',
+          'This is the first run of this program. '
+              'You must accept EULA to continue.\r\n',
+        ),
+        ProcessResult(1, 1, '', 'The EULA has not yet been accepted.'),
+      ]) {
+        expect(
+          classifyVolumeIdFailure(result),
+          VolumeIdFailureReason.licenseNotAccepted,
+        );
+      }
+    });
+
+    test('elevation and access denied are separate results', () {
+      expect(
+        classifyVolumeIdFailure(
+          ProcessResult(1, 1, '', 'This operation requires elevation.'),
+        ),
+        VolumeIdFailureReason.elevationRequired,
+      );
+      expect(
+        classifyVolumeIdFailure(ProcessResult(1, 1, '', 'Access is denied.')),
+        VolumeIdFailureReason.accessDenied,
+      );
+    });
+
+    test('classifies an explicit boot sector or volume ID write error', () {
+      for (final message in [
+        'Error writing boot sector of drive E.',
+        'Error writing volume ID',
+      ]) {
+        expect(
+          classifyVolumeIdFailure(ProcessResult(1, 1, '', message)),
+          VolumeIdFailureReason.writeFailed,
+        );
+      }
+    });
+
+    test('nonzero exit without a known diagnostic is unknown', () {
+      for (final result in [
+        ProcessResult(1, 1, '', ''),
+        ProcessResult(
+          1,
+          1,
+          'Volumeid v2.1\nUsage: volumeid [drive] [id] [-accepteula]',
+          'Invalid drive.',
+        ),
+      ]) {
+        expect(classifyVolumeIdFailure(result), VolumeIdFailureReason.unknown);
+      }
+    });
+  });
+
   test('getConnectedDevices avoids overlapping scans', () async {
     final completer = Completer<List<ConnectedDeviceInfo>>();
     var scanCount = 0;

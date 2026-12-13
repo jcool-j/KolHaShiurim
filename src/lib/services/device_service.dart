@@ -16,6 +16,56 @@ class VolumeIdNotFoundException implements Exception {
   String toString() => 'Volumeid.exe was not found beside the app or on PATH.';
 }
 
+/// A failed VolumeID run. Keep its output available for diagnostic logs.
+class VolumeIdProcessException implements Exception {
+  const VolumeIdProcessException(this.reason, this.result);
+
+  final VolumeIdFailureReason reason;
+  final ProcessResult result;
+
+  @override
+  String toString() =>
+      'VolumeID ${reason.name} (exit code ${result.exitCode}). '
+      'StdOut: ${result.stdout}. StdErr: ${result.stderr}';
+}
+
+enum VolumeIdFailureReason {
+  licenseNotAccepted,
+  elevationRequired,
+  accessDenied,
+  writeFailed,
+  unknown,
+}
+
+/// Returns null on success. The exit code alone does not distinguish the
+/// first-run license requirement from other VolumeID failures (#80).
+VolumeIdFailureReason? classifyVolumeIdFailure(ProcessResult result) {
+  if (result.exitCode == 0) return null;
+  final output = '${result.stdout}\n${result.stderr}'.toLowerCase();
+  if (RegExp(
+    r'\b(?:must|need to|have to|required to)\s+(?:first\s+)?accept\b[^.]*\b(?:license|eula)\b'
+    r'|\b(?:license(?: agreement)?|eula)\b[^.]*\b(?:not (?:yet )?(?:been )?accepted|must be accepted)\b',
+  ).hasMatch(output)) {
+    return VolumeIdFailureReason.licenseNotAccepted;
+  }
+  if (RegExp(
+    r'\b(?:requires? elevation|elevation required|run (?:this (?:tool|program) )?as (?:an? )?administrator)\b',
+  ).hasMatch(output)) {
+    return VolumeIdFailureReason.elevationRequired;
+  }
+  if (output.contains('access is denied') || output.contains('access denied')) {
+    return VolumeIdFailureReason.accessDenied;
+  }
+  if (RegExp(
+    r'\b(?:error (?:while )?writing (?:the )?(?:boot sector|volume id)|'
+    r'(?:unable|failed) to write (?:to )?(?:the )?(?:boot sector|volume id|volume)\b|'
+    r'(?:the )?(?:disk|drive|volume) is write[- ]protected\b)',
+  ).hasMatch(output)) {
+    return VolumeIdFailureReason.writeFailed;
+  }
+  return VolumeIdFailureReason.unknown;
+}
+
 Future<String?> findVolumeIdExecutable({
   String? applicationExecutable,
   String? pathEnvironment,
@@ -200,10 +250,9 @@ class DeviceService {
         formatted,
       ]);
 
-      if (result.exitCode != 0) {
-        throw Exception(
-          'Failed: exit code ${result.exitCode}. StdOut: ${result.stdout}. StdErr: ${result.stderr}',
-        );
+      final failure = classifyVolumeIdFailure(result);
+      if (failure != null) {
+        throw VolumeIdProcessException(failure, result);
       }
 
       _logService.logUserActivity('Serial changed successfully.');

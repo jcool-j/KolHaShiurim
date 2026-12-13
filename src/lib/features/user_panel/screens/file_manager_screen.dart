@@ -1,9 +1,13 @@
+import 'dart:async';
 import 'dart:io';
 
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:kol_hashiurim/core/database/database.dart';
 import 'package:kol_hashiurim/core/providers/providers.dart';
+import 'package:kol_hashiurim/features/uploader/wizard/device_file_browser.dart'
+    show isAudioFile;
+import 'package:kol_hashiurim/features/uploader/wizard/preview_player.dart';
 import 'package:kol_hashiurim/models/app_user.dart';
 import 'package:kol_hashiurim/utils/file_name_sanitizer.dart';
 import 'package:kol_hashiurim/utils/managed_path_operations.dart';
@@ -65,8 +69,23 @@ bool _isValidManagedName(String name) =>
     !name.endsWith('.') &&
     !name.endsWith(' ');
 
+/// Explorer-style initial selection: leave the final file extension intact.
+TextEditingValue managedRenameEditingValue(
+  String name, {
+  required bool isFile,
+}) {
+  final extension = isFile ? p.extension(name) : '';
+  return TextEditingValue(
+    text: name,
+    selection: TextSelection(
+      baseOffset: 0,
+      extentOffset: name.length - extension.length,
+    ),
+  );
+}
+
 /// File management screen for users with full read/write permission (#14):
-/// browse the permitted folders, create subfolders, rename and delete.
+/// browse the permitted folders, listen, create subfolders, rename and delete.
 class FileManagerScreen extends ConsumerStatefulWidget {
   final List<ManageableRoot> roots;
   final VoidCallback? onBack;
@@ -90,6 +109,10 @@ class _FileManagerScreenState extends ConsumerState<FileManagerScreen> {
   String? _error;
   int _loadId = 0;
   bool _authorizationLost = false;
+  File? _preview;
+  Timer? _previewPermissionTimer;
+  int _previewRequest = 0;
+  bool _checkingPreviewPermission = false;
 
   @override
   void initState() {
@@ -98,6 +121,89 @@ class _FileManagerScreenState extends ConsumerState<FileManagerScreen> {
       _root = widget.roots.first;
       _refresh();
     }
+  }
+
+  @override
+  void didUpdateWidget(covariant FileManagerScreen oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (!widget.roots.any((root) => root.identity == _root?.identity)) {
+      _clearPreview();
+    }
+  }
+
+  @override
+  void dispose() {
+    _clearPreview();
+    super.dispose();
+  }
+
+  // Call inside setState (or a lifecycle method about to rebuild/unmount).
+  void _clearPreview() {
+    ++_previewRequest;
+    _previewPermissionTimer?.cancel();
+    _previewPermissionTimer = null;
+    _preview = null;
+  }
+
+  bool _canOpenPreview(ManageableRoot root, File file) =>
+      _root == root &&
+      (ModalRoute.isCurrentOf(context) ?? true) &&
+      !_authorizationLost &&
+      widget.roots.any((grant) => grant.identity == root.identity) &&
+      p.equals(p.dirname(file.path), p.normalize(_currentDir)) &&
+      isAudioFile(file.path) &&
+      _isDirectPath(root, file) &&
+      FileSystemEntity.typeSync(file.path, followLinks: false) ==
+          FileSystemEntityType.file;
+
+  Future<void> _startPreview(File file) async {
+    final root = _root;
+    if (root == null) return;
+    setState(_clearPreview);
+    final request = _previewRequest;
+    if (!await _mayManage(root, previewRequest: request)) {
+      return;
+    }
+    if (!_canOpenPreview(root, file)) {
+      _showMessage('הקובץ אינו זמין להאזנה בתיקייה זו.');
+      return;
+    }
+    setState(() => _preview = file);
+    // Manager and uploader use separate SQLite connections. A Drift stream
+    // need not see an external permissions edit. Check only while a preview
+    // is open, including while paused, and don't overlap slow reads.
+    _previewPermissionTimer = Timer.periodic(const Duration(seconds: 2), (_) {
+      unawaited(_checkPreviewPermission());
+    });
+  }
+
+  Future<void> _checkPreviewPermission() async {
+    final root = _root;
+    final file = _preview;
+    if (root == null || file == null || _checkingPreviewPermission) return;
+    _checkingPreviewPermission = true;
+    try {
+      if (!await _mayManage(root, previewRequest: _previewRequest) ||
+          !mounted ||
+          _preview != file) {
+        return;
+      }
+      if (!_canOpenPreview(root, file)) {
+        setState(_clearPreview);
+        _showMessage('הקובץ אינו זמין להאזנה בתיקייה זו.');
+      }
+    } finally {
+      _checkingPreviewPermission = false;
+    }
+  }
+
+  Future<bool> _authorizePlayerOpen(ManageableRoot root, File file) async {
+    if (!mounted || _preview != file) return false;
+    final allowed = await _mayManage(root, previewRequest: _previewRequest);
+    return allowed &&
+        mounted &&
+        _preview == file &&
+        _canOpenPreview(root, file);
   }
 
   String get _currentDir =>
@@ -134,8 +240,13 @@ class _FileManagerScreenState extends ConsumerState<FileManagerScreen> {
     }
   }
 
-  Future<bool> _mayManage(ManageableRoot root) async {
-    if (!mounted || _authorizationLost || _root != root) return false;
+  Future<bool> _mayManage(ManageableRoot root, {int? previewRequest}) async {
+    bool stillCurrent() =>
+        mounted &&
+        !_authorizationLost &&
+        _root == root &&
+        (previewRequest == null || previewRequest == _previewRequest);
+    if (!stillCurrent()) return false;
     final auth = ref.read(authStateProvider);
     final userId = auth.mapOrNull(user: (session) => session.user.id);
     List<ManageableRoot> currentRoots = const [];
@@ -149,7 +260,7 @@ class _FileManagerScreenState extends ConsumerState<FileManagerScreen> {
     } catch (_) {
       // A failed permission check must never permit access.
     }
-    if (!mounted || _root != root || _authorizationLost) return false;
+    if (!stillCurrent()) return false;
     if (ref.read(authStateProvider) == auth &&
         currentRoots.any((grant) => grant.identity == root.identity)) {
       return true;
@@ -158,6 +269,7 @@ class _FileManagerScreenState extends ConsumerState<FileManagerScreen> {
     // stale. Clear what is displayed before asking it for a fresh snapshot.
     ++_loadId;
     setState(() {
+      _clearPreview();
       _authorizationLost = true;
       _root = null;
       _entries = [];
@@ -175,6 +287,7 @@ class _FileManagerScreenState extends ConsumerState<FileManagerScreen> {
     final dir = Directory(_currentDir);
     final loadId = ++_loadId;
     setState(() {
+      _clearPreview();
       _entries = [];
       _loading = true;
       _error = null;
@@ -250,6 +363,7 @@ class _FileManagerScreenState extends ConsumerState<FileManagerScreen> {
     final root = _root;
     final directory = Directory(_currentDir);
     if (root == null) return;
+    setState(_clearPreview);
     final name = await _promptText(title: 'תיקייה חדשה', label: 'שם התיקייה');
     if (!mounted || name == null || name.trim().isEmpty) return;
     final logService = ref.read(logServiceProvider);
@@ -277,11 +391,12 @@ class _FileManagerScreenState extends ConsumerState<FileManagerScreen> {
   Future<void> _rename(FileSystemEntity entity) async {
     final root = _root;
     if (root == null) return;
+    setState(_clearPreview);
     final oldName = p.basename(entity.path);
     final name = await _promptText(
       title: 'שינוי שם',
       label: 'שם חדש',
-      initial: oldName,
+      initial: managedRenameEditingValue(oldName, isFile: entity is File),
     );
     if (!mounted ||
         name == null ||
@@ -326,6 +441,7 @@ class _FileManagerScreenState extends ConsumerState<FileManagerScreen> {
   Future<void> _delete(FileSystemEntity entity) async {
     final root = _root;
     if (root == null) return;
+    setState(_clearPreview);
     final name = p.basename(entity.path);
     final isDir = entity is Directory;
     final confirmed = await showDialog<bool>(
@@ -372,32 +488,12 @@ class _FileManagerScreenState extends ConsumerState<FileManagerScreen> {
   Future<String?> _promptText({
     required String title,
     required String label,
-    String? initial,
-  }) {
-    final controller = TextEditingController(text: initial);
-    return showDialog<String>(
-      context: context,
-      builder: (context) => AlertDialog(
-        title: Text(title),
-        content: TextField(
-          controller: controller,
-          autofocus: true,
-          decoration: InputDecoration(labelText: label),
-          onSubmitted: (value) => Navigator.of(context).pop(value),
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.of(context).pop(),
-            child: const Text('ביטול'),
-          ),
-          FilledButton(
-            onPressed: () => Navigator.of(context).pop(controller.text),
-            child: const Text('אישור'),
-          ),
-        ],
-      ),
-    );
-  }
+    TextEditingValue? initial,
+  }) => showDialog<String>(
+    context: context,
+    builder: (context) =>
+        _ManagedTextDialog(title: title, label: label, initial: initial),
+  );
 
   void _showMessage(String message) {
     if (!mounted) return;
@@ -408,13 +504,31 @@ class _FileManagerScreenState extends ConsumerState<FileManagerScreen> {
 
   @override
   Widget build(BuildContext context) {
+    ref.listen(authStateProvider, (previous, next) {
+      if (previous != next) setState(_clearPreview);
+    });
     final theme = Theme.of(context);
+    final isCurrent = ModalRoute.isCurrentOf(context) ?? true;
+    if (!isCurrent && _preview != null) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted && ModalRoute.isCurrentOf(context) == false) {
+          setState(_clearPreview);
+        }
+      });
+    }
+    final preview = isCurrent ? _preview : null;
+    final root = _root;
     return Scaffold(
       appBar: AppBar(
         title: const Text('ניהול קבצים'),
         leading: widget.onBack == null
             ? null
-            : BackButton(onPressed: widget.onBack),
+            : BackButton(
+                onPressed: () {
+                  setState(_clearPreview);
+                  widget.onBack?.call();
+                },
+              ),
         actions: [
           IconButton(
             icon: const Icon(Icons.create_new_folder_outlined),
@@ -496,6 +610,37 @@ class _FileManagerScreenState extends ConsumerState<FileManagerScreen> {
                   ),
                 ),
                 const Divider(height: 1),
+                if (preview != null && root != null)
+                  Padding(
+                    padding: const EdgeInsets.symmetric(horizontal: 12),
+                    child: Column(
+                      children: [
+                        Row(
+                          children: [
+                            Expanded(
+                              child: Text(
+                                'האזנה: \u2066${p.basename(preview.path)}\u2069',
+                                overflow: TextOverflow.ellipsis,
+                              ),
+                            ),
+                            IconButton(
+                              icon: const Icon(Icons.close),
+                              tooltip: 'סגירת האזנה',
+                              onPressed: () => setState(_clearPreview),
+                            ),
+                          ],
+                        ),
+                        PreviewPlayer(
+                          key: ObjectKey(preview),
+                          file: preview,
+                          readOnlyFile: true,
+                          beforeOpenFile: () =>
+                              _authorizePlayerOpen(root, preview),
+                        ),
+                        const Divider(height: 1),
+                      ],
+                    ),
+                  ),
                 Expanded(
                   child: _loading
                       ? const Center(child: CircularProgressIndicator())
@@ -520,6 +665,15 @@ class _FileManagerScreenState extends ConsumerState<FileManagerScreen> {
                               trailing: Row(
                                 mainAxisSize: MainAxisSize.min,
                                 children: [
+                                  if (entity is File &&
+                                      isAudioFile(entity.path))
+                                    IconButton(
+                                      icon: const Icon(
+                                        Icons.headphones_outlined,
+                                      ),
+                                      tooltip: 'האזנה לשיעור',
+                                      onPressed: () => _startPreview(entity),
+                                    ),
                                   IconButton(
                                     icon: const Icon(Icons.edit_outlined),
                                     tooltip: canRenameManagedEntry
@@ -547,4 +701,52 @@ class _FileManagerScreenState extends ConsumerState<FileManagerScreen> {
       ),
     );
   }
+}
+
+class _ManagedTextDialog extends StatefulWidget {
+  const _ManagedTextDialog({
+    required this.title,
+    required this.label,
+    this.initial,
+  });
+
+  final String title;
+  final String label;
+  final TextEditingValue? initial;
+
+  @override
+  State<_ManagedTextDialog> createState() => _ManagedTextDialogState();
+}
+
+class _ManagedTextDialogState extends State<_ManagedTextDialog> {
+  late final _controller = TextEditingController.fromValue(widget.initial);
+
+  @override
+  void dispose() {
+    _controller.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) => AlertDialog(
+    title: Text(widget.title),
+    content: TextField(
+      controller: _controller,
+      autofocus: true,
+      // Desktop TextField otherwise replaces the preset selection on autofocus.
+      selectAllOnFocus: false,
+      decoration: InputDecoration(labelText: widget.label),
+      onSubmitted: (value) => Navigator.of(context).pop(value),
+    ),
+    actions: [
+      TextButton(
+        onPressed: () => Navigator.of(context).pop(),
+        child: const Text('ביטול'),
+      ),
+      FilledButton(
+        onPressed: () => Navigator.of(context).pop(_controller.text),
+        child: const Text('אישור'),
+      ),
+    ],
+  );
 }
