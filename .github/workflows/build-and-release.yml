@@ -170,6 +170,7 @@ jobs:
           $result = Start-Process -FilePath $setup -ArgumentList $installArgs -Wait -PassThru
           if ($result.ExitCode -ne 0) { throw "Installer failed with exit code $($result.ExitCode)." }
           & .github/scripts/smoke-windows.ps1 -PackageRoot $installed -PackageLabel 'Installer' -StorageCase ExistingDocuments
+          & .github/scripts/smoke-uninstall.ps1 -Setup $setup -PackageRoot $installed
 
       - name: Upload Windows files
         uses: actions/upload-artifact@v4
